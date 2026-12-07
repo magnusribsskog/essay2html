@@ -45,7 +45,7 @@ CommonMark implementation, use one.
 
 ## Maths
 
-Display maths between `$$ … $$` is **hand-typeset**, not parsed. Each equation is
+Display maths between `$$ … $$`, or in a ` ```math ` fence as GitHub writes it, is **hand-typeset**, not parsed. Each equation is
 looked up in the `EQUATIONS` table by its LaTeX source (whitespace-normalised)
 and rendered as HTML and CSS — a `.frac` is a two-line stacked span with a
 border for the rule, not a font glyph and not a layout engine.

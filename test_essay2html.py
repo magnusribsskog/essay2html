@@ -180,5 +180,29 @@ class Document(unittest.TestCase):
         self.assertIn("</html>", build(""))
 
 
+
+class Review(unittest.TestCase):
+    """Found by an outside review (CodeRabbit, 2026-12-07); each shipped."""
+
+    def test_a_control_character_cannot_smuggle_a_scheme(self):
+        self.assertIn('href="#"', md("[x](\x01javascript:alert(1))"))
+        self.assertIn('href="https://a.b/c"', md("[ok](https://a.b/c)"))
+
+    def test_tags_in_code_stay_literal(self):
+        out = md("`<i>T</i>` and <i>this</i>")
+        self.assertIn("<code>&lt;i&gt;T&lt;/i&gt;</code>", out)
+        self.assertIn("<i>this</i>", out)
+
+    def test_a_shorter_fence_stays_inside_a_longer_one(self):
+        self.assertIn("<pre><code>```\ninner\n```</code></pre>", body("````\n```\ninner\n```\n````\n\nafter\n"))
+
+    def test_a_byline_in_fenced_code_is_code(self):
+        out = build("# T\n\n```\n**Author** · date\n```\n")
+        self.assertNotIn('class="byline"', out)
+        self.assertIn("**Author** · date</code>", out)
+
+    def test_math_fence_is_display_maths(self):
+        self.assertIn('class="eq', body("```math\nx^2\n```\n"))
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

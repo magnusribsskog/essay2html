@@ -14,6 +14,8 @@ LaTeX source (whitespace-normalised). An unrecognised equation falls back to
 monospace LaTeX and prints a warning — add it to the table, or pass your own
 with --equations, rather than letting it ship ugly.
 """
+from __future__ import annotations   # `dict | None` in signatures, on the Python 3.9 the README promises
+
 import argparse
 import html
 import json
@@ -177,11 +179,20 @@ footer{
   h1{ font-size:1.85rem; }
   h2{ font-size:1.25rem; }
 }
+li,code{ overflow-wrap:anywhere; }
 @media print{
+  :root,:root[data-theme]{
+    --bg:#fff; --fg:#000; --muted:#444; --rule:#bbb;
+    --accent:#333; --panel:#f4f4f4; --link:#000;
+  }
   body{ background:#fff; color:#000; font-size:11pt; padding:0; }
-  .theme{ display:none; }
-  h2{ page-break-after:avoid; }
-  pre,blockquote,table{ page-break-inside:avoid; }
+  .theme,footer{ display:none; }
+  h1,h2,h3,h4{ break-after:avoid; }
+  pre,blockquote,.eq{ break-inside:avoid; }
+  .tablewrap{ overflow:visible; }
+  table{ break-inside:auto; }
+  tr{ break-inside:avoid; }
+  thead{ display:table-header-group; }
 }
 """ % {"light": PALETTE_LIGHT, "dark": PALETTE_DARK}
 
@@ -232,6 +243,8 @@ def safe_href(url: str) -> str:
     — those are what would break out of the attribute.
     """
     url = url.strip()
+    if re.search(r"[\x00-\x1f\x7f]", url):
+        return "#"  # a browser drops these, so "\x01javascript:" would run as javascript:
     if HAS_SCHEME.match(url) and not SAFE_SCHEME.match(url):
         return "#"  # javascript:, data:, vbscript: and friends
     return url.replace('"', "&quot;").replace("'", "&#39;")
@@ -239,8 +252,6 @@ def safe_href(url: str) -> str:
 
 def inline(s: str) -> str:
     """Inline markdown → HTML, on already-escaped text."""
-    s = INLINE_TAGS.sub(r"<\1>", s)
-
     stash: list[str] = []
 
     def keep_code(m):
@@ -254,6 +265,8 @@ def inline(s: str) -> str:
     # Code spans and link targets go behind placeholders first: emphasis must
     # not reach inside `a * b` or inside http://x/*y*.
     s = re.sub(r"`([^`]+)`", keep_code, s)
+    # The few tags allowed in prose come back only outside code: `<i>` in code is literal.
+    s = INLINE_TAGS.sub(r"<\1>", s)
     # the URL may contain one level of balanced parens: .../Foo_(disambiguation)
     s = re.sub(r"\[([^\]]+)\]\(((?:[^()\s]|\([^()\s]*\))+)\)", keep_link, s)
 
@@ -340,13 +353,25 @@ def render(md: str, equations: dict | None = None) -> tuple[str, str, str]:
         m = re.match(r"^(`{3,}|~{3,})\s*([\w+.\-]*)", st)
         if m:
             flush_para(para)
-            fence, lang = m.group(1)[0] * 3, m.group(2)
+            fence, lang = m.group(1), m.group(2)
+            # Closed only by the same character, at least as many, and nothing after:
+            # a ``` line inside a ```` block is part of the code.
+            closing = re.compile(re.escape(fence[0]) + "{%d,}$" % len(fence))
             i += 1
             buf = []
-            while i < n and not lines[i].strip().startswith(fence):
+            while i < n and not closing.match(lines[i].strip()):
                 buf.append(lines[i])
                 i += 1
             i += 1  # closing fence, or off the end
+            # ```math is GitHub's display-maths fence; typeset it exactly as $$…$$.
+            if lang == "math":
+                tex = re.sub(r"\s+", " ", " ".join(buf).strip())
+                if tex in eqs:
+                    out.append('<div class="eq">' + eqs[tex] + "</div>")
+                else:
+                    unknown_eq.append(tex)
+                    out.append('<div class="eq eqfallback">' + esc(tex) + "</div>")
+                continue
             cls = f' class="language-{lang}"' if lang else ""
             out.append(f"<pre><code{cls}>" + esc("\n".join(buf)) + "</code></pre>")
             continue
@@ -479,11 +504,21 @@ def build(md: str, src_name: str = "input.md", equations: dict | None = None,
     # head of the document is searched, so a bold sentence in the body that
     # happens to contain a middot is not mistaken for it.
     byline_html = ""
-    head_end = len("\n".join(md.split("\n")[:15]))
-    m = re.compile(r"^\*\*(.+?)\*\*[ \t]*·[ \t]*(.+)$", re.M).search(md, 0, head_end)
-    if m:
-        byline_html = f"<b>{esc(m.group(1))}</b> · {esc(m.group(2))}"
-        md = md[: m.start()] + md[m.end():]
+    lines, fence = md.split("\n"), None
+    for k, line in enumerate(lines[:15]):
+        st = line.strip()
+        if fence:                            # a line inside fenced code is never the byline
+            if re.match(re.escape(fence[0]) + "{%d,}$" % len(fence), st):
+                fence = None
+            continue
+        if f := re.match(r"^(`{3,}|~{3,})", st):
+            fence = f.group(1)
+            continue
+        if m := re.match(r"^\*\*(.+?)\*\*[ \t]*·[ \t]*(.+)$", line):
+            byline_html = f"<b>{esc(m.group(1))}</b> · {esc(m.group(2))}"
+            lines[k] = ""
+            md = "\n".join(lines)
+            break
 
     title_html, deck, body = render(md, equations)
     # title_html is already escaped; strip our own generated tags for <title>
