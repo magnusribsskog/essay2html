@@ -3,6 +3,9 @@
 
 Every test under "regressions" corresponds to a bug that shipped once.
 """
+import subprocess
+from pathlib import Path
+import sys
 import unittest
 
 from essay2html import build, esc, inline, render, split_cells
@@ -145,6 +148,22 @@ class Regressions(unittest.TestCase):
     def test_null_bytes_cannot_forge_placeholders(self):
         # \x00c0\x00 is the internal placeholder syntax
         self.assertNotIn("\x00", md("literal \x00c0\x00 marker `real`"))
+
+
+class FirstTry(unittest.TestCase):
+    def test_bold_italic_closes_in_the_order_it_opened(self):
+        self.assertIn("<strong><em>both</em></strong>", body("this is ***both*** at once"))
+
+    def test_a_quotation_keeps_its_paragraphs(self):
+        self.assertIn("<blockquote><p>one two</p><p>three</p></blockquote>", body("> one\n> two\n>\n> three"))
+        self.assertIn("<blockquote><p>only</p></blockquote>", body(">\n> only\n>"))
+
+    def test_a_missing_file_is_one_plain_line(self):
+        r = subprocess.run([sys.executable, str(Path(__file__).with_name("essay2html.py")), "no-such-essay.md"],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(r.stderr.count("\n"), 1)
+        self.assertIn("no-such-essay.md", r.stderr)
 
 
 class HeadingLinks(unittest.TestCase):
