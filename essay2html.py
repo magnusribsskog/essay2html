@@ -517,16 +517,15 @@ def _render(md: str, equations: dict | None) -> tuple[str, str, str, str]:
             flush_para(para)
             ordered = m.group(1)[0].isdigit()
             items = []
-            wide = lines[i].expandtabs(4)
-            inside = len(wide) - len(wide.lstrip()) + len(m.group(1)) + 1     # where this item's own text starts
-            nested = False
+            inside = 0                               # the column where the current item's own text starts
             while i < n:
                 mm = item.match(lines[i].strip())
                 wide = lines[i].expandtabs(4)
-                deeper = bool(items) and len(wide) - len(wide.lstrip()) >= inside
-                if mm and deeper and mm.group(1)[0].isdigit() and not nested and int(mm.group(1)[:-1]) != 1:
-                    mm = None  # a wrapped line that happens to start with a year, not a new item
-                nested = bool(mm) and deeper
+                left = len(wide) - len(wide.lstrip())
+                if mm and items and left >= inside and mm.group(1)[0].isdigit():
+                    if mm.group(1) == "1." and re.search(r"[.:;!?][*_)\]\"'”’]*$", items[-1]):
+                        break  # after a finished sentence it starts a list, which is set below this one
+                    mm = None  # in the middle of one it is the item's own text: a date, a year
                 if not mm:
                     # an indented continuation line belongs to the item above
                     if lines[i].startswith(("  ", "\t")) and lines[i].strip() and items:
@@ -537,6 +536,7 @@ def _render(md: str, equations: dict | None) -> tuple[str, str, str, str]:
                 if mm.group(1)[0].isdigit() != ordered:
                     break  # a bulleted list starting where a numbered one ended
                 items.append(mm.group(2))
+                inside = left + len(mm.group(1)) + 1
                 i += 1
             tag = "ol" if ordered else "ul"
             start_attr = ""

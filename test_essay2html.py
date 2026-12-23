@@ -396,6 +396,20 @@ class WhatTheEssaysNeed(unittest.TestCase):
         _, _, body = render("- He wrote it in\n  1984. It sold.\n- Next\n")
         self.assertEqual(body, "<ul><li>He wrote it in 1984. It sold.</li><li>Next</li></ul>")
 
+    def test_a_date_that_starts_a_wrapped_line_is_not_eaten(self):
+        out = body("1. This policy took effect on January\n   1. It remains in force.\n2. Next.\n")
+        self.assertEqual(out.count("<li>"), 2, out)
+        self.assertIn("January 1. It remains in force.", out)
+        # the column is the current item's: "10." is wider than "9."
+        out = body("9. Nine\n10. Ten ends in May\n    2. And goes on.\n11. Eleven\n")
+        self.assertEqual(out.count("<li>"), 3, out)
+        self.assertIn("May 2. And goes on.", out)
+
+    def test_a_numbered_list_under_a_finished_item_is_still_a_list(self):
+        out = body("- **Two things:**\n  1. The first.\n  2. The second.\n- Next\n")
+        self.assertIn("<ol><li>The first.</li><li>The second.</li></ol>", out)
+        self.assertEqual(out.count("<ul>"), 2, out)
+
     def test_numbered_items_still_count_when_the_whole_list_is_indented(self):
         _, _, body = render("  1. a\n  2. b\n  3. c\n")
         self.assertEqual(body.count("<li>"), 3)
