@@ -523,7 +523,8 @@ def _render(md: str, equations: dict | None) -> tuple[str, str, str, str]:
                 wide = lines[i].expandtabs(4)
                 left = len(wide) - len(wide.lstrip())
                 if mm and items and left >= inside and mm.group(1)[0].isdigit():
-                    if mm.group(1) == "1." and re.search(r"[.:;!?][*_)\]\"'”’]*$", items[-1]):
+                    end = re.search(r"([.:;!?])[*_)\]\"'”’]*$", items[-1])
+                    if mm.group(1) == "1." and end and (end.group(1) != "." or second_follows(lines, i, left)):
                         break  # after a finished sentence it starts a list, which is set below this one
                     mm = None  # in the middle of one it is the item's own text: a date, a year
                 if not mm:
@@ -571,6 +572,17 @@ def _render(md: str, equations: dict | None) -> tuple[str, str, str, str]:
     for e in unknown_eq:
         print(f"warning: no hand-typeset form for equation: {e}", file=sys.stderr)
     return title, deck, body, title_id
+
+
+def second_follows(lines: list[str], i: int, left: int) -> bool:
+    """Whether the "1." on line i has a "2." below it, as far in. "Effective Jan." ends in a full stop too,
+    and the 1 after it is a date."""
+    for line in lines[i + 1:]:
+        wide = line.expandtabs(4)
+        at = len(wide) - len(wide.lstrip())
+        if line.strip() and at <= left:
+            return at == left and re.match(r"2\.\s", line.strip()) is not None
+    return False
 
 
 def build(md: str, src_name: str = "input.md", equations: dict | None = None,

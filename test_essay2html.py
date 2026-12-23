@@ -410,6 +410,14 @@ class WhatTheEssaysNeed(unittest.TestCase):
         self.assertIn("<ol><li>The first.</li><li>The second.</li></ol>", out)
         self.assertEqual(out.count("<ul>"), 2, out)
 
+    def test_a_full_stop_need_not_end_the_sentence(self):
+        for src, want in (("1. Effective Jan.\n   1. It remains in force.\n", "Effective Jan. 1. It remains in force."),
+                          ("- See Fig.\n  1. The curve rises.\n- Next\n", "See Fig. 1. The curve rises.")):
+            out = body(src)
+            self.assertIn(f"<li>{want}</li>", out)
+        out = body("- Three separate things.\n  1. One,\n     wrapped.\n  2. Two.\n")   # with a 2 below it, it is a list
+        self.assertIn("<ol><li>One, wrapped.</li><li>Two.</li></ol>", out)
+
     def test_numbered_items_still_count_when_the_whole_list_is_indented(self):
         _, _, body = render("  1. a\n  2. b\n  3. c\n")
         self.assertEqual(body.count("<li>"), 3)
