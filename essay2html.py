@@ -578,9 +578,11 @@ def second_follows(lines: list[str], i: int, left: int) -> bool:
     """Whether the "1." on line i has a "2." below it, as far in. "Effective Jan." ends in a full stop too,
     and the 1 after it is a date."""
     for line in lines[i + 1:]:
+        if not line.strip():
+            return False                         # a blank line ends the list, so a 2 beyond it is not in it
         wide = line.expandtabs(4)
         at = len(wide) - len(wide.lstrip())
-        if line.strip() and at <= left:
+        if at <= left:
             return at == left and re.match(r"2\.\s", line.strip()) is not None
     return False
 

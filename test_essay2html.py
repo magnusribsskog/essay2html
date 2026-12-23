@@ -415,6 +415,8 @@ class WhatTheEssaysNeed(unittest.TestCase):
                           ("- See Fig.\n  1. The curve rises.\n- Next\n", "See Fig. 1. The curve rises.")):
             out = body(src)
             self.assertIn(f"<li>{want}</li>", out)
+        out = body("- See Fig.\n  1. The curve rises.\n\n  2. Other\n")          # beyond a blank line it doesn't count
+        self.assertIn("<li>See Fig. 1. The curve rises.</li>", out)
         out = body("- Three separate things.\n  1. One,\n     wrapped.\n  2. Two.\n")   # with a 2 below it, it is a list
         self.assertIn("<ol><li>One, wrapped.</li><li>Two.</li></ol>", out)
 
