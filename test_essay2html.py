@@ -3,10 +3,13 @@
 
 Every test under "regressions" corresponds to a bug that shipped once.
 """
+import io
+import re
 import subprocess
-from pathlib import Path
 import sys
 import unittest
+from contextlib import redirect_stderr
+from pathlib import Path
 
 from essay2html import build, esc, inline, render, split_cells
 
@@ -257,6 +260,188 @@ class Review(unittest.TestCase):
 
     def test_math_fence_is_display_maths(self):
         self.assertIn('class="eq', body("```math\nx^2\n```\n"))
+
+
+def _render_quiet(md_text, equations=None):
+    err = io.StringIO()
+    with redirect_stderr(err):
+        res = render(md_text, equations)
+    return res, err.getvalue()
+
+
+class ColdReviewTests(unittest.TestCase):
+    def test_01_triple_backtick_inline_code_at_line_start_does_not_swallow_essay(self):
+        """opening fence regex does not forbid backticks in the info string, so a
+        paragraph starting with ```foo``` deletes the rest of that line and
+        swallows the entire remainder of the essay as an unclosed code block."""
+        src = "```foo``` is inline code.\n\n## Second Section\n\nImportant paragraph.\n"
+        _, _, body = render(src)
+        self.assertIn("is inline code.", body, "prose after ```foo``` on line 1 was silently deleted")
+        self.assertRegex(body, r"<h2\b[^>]*>Second Section</h2>", "subsequent heading was swallowed into <pre>")
+        self.assertIn("<p>Important paragraph.</p>", body, "subsequent paragraph was swallowed into <pre>")
+
+    def test_02_split_cells_preserves_backslashes_inside_inline_code_and_escaped_backslash_before_pipe(self):
+        """backslash escaping runs even when in_code is True, so `C:\\` escapes its
+        closing backtick and merges columns, `\\.` loses its backslash, and a
+        cell ending with `\\\\|` appends a spurious empty cell."""
+        with self.subTest("code_span_ending_with_backslash"):
+            _, _, body = render("| Path | Meaning |\n|---|---|\n| `C:\\` | Root dir |\n")
+            self.assertIn("<td><code>C:\\</code></td>", body)
+            self.assertIn("<td>Root dir</td>", body)
+
+        with self.subTest("regex_escape_inside_code_span"):
+            _, _, body = render("| Regex | Meaning |\n|---|---|\n| `\\.` | literal dot |\n")
+            self.assertIn("<td><code>\\.</code></td>", body)
+
+        with self.subTest("escaped_backslash_before_closing_pipe"):
+            self.assertEqual(split_cells(r"| a | b \\|"), ["a", "b \\"])
+
+    def test_03_indented_list_continuation_starting_with_number_is_not_split(self):
+        """list item regex runs on lines[i].strip() before checking indentation,
+        splitting a wrapped continuation line starting with `1984.` into a new
+        item and silently deleting `1984.` from the essay."""
+        src = "1. Orwell wrote a novel titled\n   1984. It was published in 1949.\n"
+        _, _, body = render(src)
+        self.assertEqual(body.count("<li>"), 1, f"indented continuation was split into multiple items: {body}")
+        self.assertIn("1984.", body, "leading year '1984.' on indented continuation line was silently deleted")
+
+    def test_04_display_math_delimiting_does_not_swallow_trailing_prose_or_strip_escaped_dollar(self):
+        """extracting TeX with body.strip().strip('$') breaks when prose follows
+        closing $$ on the same line (swallowing the prose and breaking lookup)
+        and eats the '$' from a trailing '\\$' inside the equation."""
+        with self.subTest("trailing_prose_after_closing_dollars"):
+            (_, _, body), _ = _render_quiet(
+                "$$E = mc^2$$ is Einstein's relation.\n",
+                equations={"E = mc^2": "<i>E</i> = <i>mc</i><sup>2</sup>"},
+            )
+            self.assertIn('<div class="eq"><i>E</i> = <i>mc</i><sup>2</sup></div>', body)
+            self.assertNotIn("$$", body)
+            self.assertIn("is Einstein's relation.", body)
+            self.assertNotIn("eqfallback", body)
+
+        with self.subTest("escaped_dollar_at_end_of_equation"):
+            (_, _, body), _ = _render_quiet(r"$$5\$$$" + "\n")
+            self.assertIn(r"5\$", body, "strip('$') ate the literal dollar in \\$")
+
+    def test_05_abstract_and_signature_postprocessing_respect_document_position(self):
+        """unanchored re.sub(..., count=1) converts a quoted or later-section
+        **Abstract.** into .abstract, and lets an opening epigraph attribution
+        hijack .sig while leaving the actual closing signature unstyled."""
+        with self.subTest("quoted_abstract_stays_blockquote_prose"):
+            _, _, body = render("Intro paragraph.\n\n> **Abstract.** Quoted abstract.\n")
+            self.assertNotIn('class="abstract"', body)
+
+        with self.subTest("later_section_abstract_stays_paragraph"):
+            _, _, body = render("Opening paragraph.\n\n## Notes\n\n**Abstract.** Not the opening abstract.\n")
+            self.assertNotIn('class="abstract"', body)
+
+        with self.subTest("epigraph_does_not_hijack_closing_signature"):
+            _, _, body = render("> Quote.\n\n*— Plato*\n\nBody paragraph.\n\n*— A. Author*\n")
+            self.assertNotIn('<p class="sig">— Plato</p>', body)
+            self.assertIn('<p class="sig">— A. Author</p>', body)
+
+    def test_06_inline_tags_do_not_corrupt_link_hrefs_or_document_title(self):
+        """INLINE_TAGS runs before keep_link, leaving unescaped <i> inside href
+        attributes and causing <[^>]+> stripping to break <title> (and PR #1's
+        heading_id)."""
+        page = build("# [x](https://a.com/<i>b)\n\nbody\n")
+        title_tag = re.search(r"<title>.*?</title>", page).group(0)
+        h1_tag = re.search(r"<h1[^>]*>.*?</h1>", page).group(0)
+        self.assertNotIn('href="https://a.com/<i>', h1_tag, "raw <i> tag was injected into href attribute")
+        self.assertEqual(title_tag, "<title>x</title>", "raw <i> inside href corrupted <title> tag stripping")
+
+    def test_07_combined_bold_and_italic_produces_properly_nested_html(self):
+        """***bold italic*** and **bold *and italic*** produce misnested invalid
+        HTML (`<strong><em>...</strong></em>`)."""
+        with self.subTest("triple_asterisks"):
+            out = inline(esc("a ***bold italic*** b"))
+            self.assertNotIn("</strong></em>", out)
+            self.assertIn(out, ("a <strong><em>bold italic</em></strong> b",
+                                "a <em><strong>bold italic</strong></em> b"))
+
+        with self.subTest("italic_at_end_of_bold"):
+            out = inline(esc("**bold *and italic***"))
+            self.assertNotIn("</strong></em>", out)
+            self.assertEqual(out, "<strong>bold <em>and italic</em></strong>")
+
+    def test_08_byline_does_not_split_multiline_paragraph_and_handles_deck_without_title(self):
+        """(a) both main and pr-1 tear line 1 of an opening multi-line paragraph
+        matching `**Term** · ...` into <p class="byline">, orphaning line 2;
+        (b) PR #1 additionally regresses on `### Deck` without `# Title`,
+        failing to lift the following byline (which main lifted)."""
+        with self.subTest("multiline_opening_paragraph_not_torn_into_byline"):
+            page = build("# Essay\n\n**Theorem 1** · Every compact set\nis closed and bounded.\n")
+            wrap = re.search(r'<div class="wrap">(.*?)</div>', page, re.S).group(1).strip()
+            self.assertNotIn('class="byline"', wrap)
+            self.assertIn(
+                "<p><strong>Theorem 1</strong> · Every compact set is closed and bounded.</p>",
+                wrap,
+            )
+
+        with self.subTest("pr1_regression_deck_without_title_still_lifts_byline"):
+            page = build("### A subtitle\n\n**Author** · 2026-08-07\n\nBody.\n")
+            wrap = re.search(r'<div class="wrap">(.*?)</div>', page, re.S).group(1).strip()
+            self.assertIn('<p class="deck">A subtitle</p>', wrap)
+            self.assertIn('<p class="byline"><b>Author</b> · 2026-08-07</p>', wrap)
+
+
+class WhatTheEssaysNeed(unittest.TestCase):
+    """Things real essays do, which a fix must not take away."""
+
+    def test_italics_close_before_a_greek_letter_or_a_raised_or_lowered_digit(self):
+        for src, want in (("*H*₂(x)", "<em>H</em>₂(x)"), ("*r*³", "<em>r</em>³"), ("*C*λ", "<em>C</em>λ")):
+            self.assertEqual(inline(esc(src)), want)
+
+    def test_a_year_that_starts_a_wrapped_line_stays_in_a_bulleted_item_too(self):
+        _, _, body = render("- He wrote it in\n  1984. It sold.\n- Next\n")
+        self.assertEqual(body, "<ul><li>He wrote it in 1984. It sold.</li><li>Next</li></ul>")
+
+    def test_a_date_that_starts_a_wrapped_line_is_not_eaten(self):
+        out = body("1. This policy took effect on January\n   1. It remains in force.\n2. Next.\n")
+        self.assertEqual(out.count("<li>"), 2, out)
+        self.assertIn("January 1. It remains in force.", out)
+        # the column is the current item's: "10." is wider than "9."
+        out = body("9. Nine\n10. Ten ends in May\n    2. And goes on.\n11. Eleven\n")
+        self.assertEqual(out.count("<li>"), 3, out)
+        self.assertIn("May 2. And goes on.", out)
+
+    def test_a_numbered_list_under_a_finished_item_is_still_a_list(self):
+        out = body("- **Two things:**\n  1. The first.\n  2. The second.\n- Next\n")
+        self.assertIn("<ol><li>The first.</li><li>The second.</li></ol>", out)
+        self.assertEqual(out.count("<ul>"), 2, out)
+
+    def test_a_full_stop_need_not_end_the_sentence(self):
+        for src, want in (("1. Effective Jan.\n   1. It remains in force.\n", "Effective Jan. 1. It remains in force."),
+                          ("- See Fig.\n  1. The curve rises.\n- Next\n", "See Fig. 1. The curve rises.")):
+            out = body(src)
+            self.assertIn(f"<li>{want}</li>", out)
+        out = body("- See Fig.\n  1. The curve rises.\n\n  2. Other\n")          # beyond a blank line it doesn't count
+        self.assertIn("<li>See Fig. 1. The curve rises.</li>", out)
+        out = body("- Three separate things.\n  1. One,\n     wrapped.\n  2. Two.\n")   # with a 2 below it, it is a list
+        self.assertIn("<ol><li>One, wrapped.</li><li>Two.</li></ol>", out)
+
+    def test_numbered_items_still_count_when_the_whole_list_is_indented(self):
+        _, _, body = render("  1. a\n  2. b\n  3. c\n")
+        self.assertEqual(body.count("<li>"), 3)
+
+    def test_an_unclosed_equation_ends_at_the_next_empty_line(self):
+        (_, _, body), said = _render_quiet("$$x = y\n\n## Next\n\nStill here.\n")
+        self.assertIn("Still here.", body)
+        self.assertIn(">Next</h2>", body)
+        self.assertEqual(said.count("warning"), 1)
+
+    def test_a_double_backtick_span_holds_a_backtick(self):
+        self.assertEqual(inline(esc("`` a`b ``")), "<code>a`b</code>")
+
+    def test_a_pipe_in_code_can_be_escaped(self):
+        self.assertEqual(split_cells(r"| `a\|b` | c |"), ["`a|b`", "c"])
+
+    def test_a_footer_may_hold_braces(self):
+        self.assertIn("<footer>{2026} x.md</footer>", build("Hi.\n", "x.md", footer="{2026} {src}"))
+
+    def test_windows_line_ends_leave_nothing_behind(self):
+        self.assertEqual(build("# T\r\n\r\n**A** · 2026\r\n\r\nHi.\r\n"), build("# T\n\n**A** · 2026\n\nHi.\n"))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

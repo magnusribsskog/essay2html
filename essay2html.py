@@ -255,7 +255,10 @@ def inline(s: str) -> str:
     stash: list[str] = []
 
     def keep_code(m):
-        stash.append("<code>" + m.group(1) + "</code>")
+        text = m.group(2)
+        if len(m.group(1)) > 1 and text.strip() and text[0] == text[-1] == " ":
+            text = text[1:-1]        # `` `x` `` needs those spaces to be written at all
+        stash.append("<code>" + text + "</code>")
         return PH_CODE % (len(stash) - 1)
 
     def keep_link(m):
@@ -264,17 +267,18 @@ def inline(s: str) -> str:
 
     # Code spans and link targets go behind placeholders first: emphasis must
     # not reach inside `a * b` or inside http://x/*y*.
-    s = re.sub(r"`([^`]+)`", keep_code, s)
-    # The few tags allowed in prose come back only outside code: `<i>` in code is literal.
-    s = INLINE_TAGS.sub(r"<\1>", s)
+    s = re.sub(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)", keep_code, s, flags=re.S)
     # the URL may contain one level of balanced parens: .../Foo_(disambiguation)
     s = re.sub(r"\[([^\]]+)\]\(((?:[^()\s]|\([^()\s]*\))+)\)", keep_link, s)
+    # The few tags allowed in prose come back only outside code and link targets.
+    s = INLINE_TAGS.sub(r"<\1>", s)
 
     # Both at once, before either alone, so the tags close in the order they opened.
     s = re.sub(r"(?<![\w*])\*\*\*(\S[^*\n]*?\S|[^\s*])\*\*\*(?![*A-Za-z0-9])", r"<strong><em>\1</em></strong>", s)
-    s = re.sub(r"\*\*(\S(?:[^*]|\*(?!\*))*?\S|\S)\*\*", r"<strong>\1</strong>", s, flags=re.S)
+    s = re.sub(r"\*\*(\S(?:[^*]|\*(?!\*))*?\S|\S)\*\*(?!\*)", r"<strong>\1</strong>", s, flags=re.S)
     # Emphasis markers must hug non-space (so 5 * 4 * 3 stays arithmetic) and
-    # may close before `_` (so *k*_B works), but never mid-word.
+    # may close before `_` (so *k*_B works), but never mid-word. The letters are
+    # ASCII on purpose: *H*₂, *r*³ and *C*λ are how our essays write mathematics.
     s = re.sub(r"(?<![\w*])\*(\S[^*\n]*?\S|\S)\*(?![*A-Za-z0-9])", r"<em>\1</em>", s, flags=re.S)
 
     return PH_ANY.sub(lambda m: stash[int(m.group(2))], s)
@@ -289,29 +293,35 @@ def split_cells(row: str) -> list[str]:
     row = row.strip()
     if row.startswith("|"):
         row = row[1:]
-    if row.endswith("|") and not row.endswith("\\|"):
+    if re.search(r"(?<!\\)(?:\\\\)*\|$", row):      # the closing pipe, unless a backslash escapes it
         row = row[:-1]
     cells: list[str] = []
     buf: list[str] = []
-    in_code = False
-    pending = False
-    for ch in row:
-        if pending:
-            # A backslash only escapes punctuation; C:\new keeps its backslash.
-            buf.append(ch if not ch.isalnum() else "\\" + ch)
-            pending = False
-        elif ch == "\\":
-            pending = True
-        elif ch == "`":
-            in_code = not in_code
-            buf.append(ch)
-        elif ch == "|" and not in_code:
+    ticks = ""                                      # the run of backticks that opened a code span
+    i = 0
+    while i < len(row):
+        ch = row[i]
+        if ch == "`":
+            run = re.match(r"`+", row[i:]).group(0)
+            if ticks == run:
+                ticks = ""
+            elif not ticks and re.search(r"(?<!`)" + run + r"(?!`)", row[i + len(run):]):
+                ticks = run
+            buf.append(run)
+            i += len(run)
+            continue
+        after = row[i + 1:i + 2]
+        if ch == "\\" and after and (after == "|" if ticks else not after.isalnum()):
+            # A backslash only escapes punctuation (C:\new keeps its own), and in code only a pipe.
+            buf.append(after)
+            i += 2
+            continue
+        if ch == "|" and not ticks:
             cells.append("".join(buf).strip())
             buf = []
         else:
             buf.append(ch)
-    if pending:
-        buf.append("\\")
+        i += 1
     cells.append("".join(buf).strip())
     return cells
 
@@ -323,6 +333,10 @@ def alignments(sep: str) -> list[str]:
         out.append("center" if left and right else "right" if right
                    else "left" if left else "")
     return out
+
+
+# A line that starts something other than more of the same paragraph.
+STARTS_BLOCK = re.compile(r"#{1,4}\s|(?:-{3,}|\*{3,}|_{3,})$|>|\||`{3,}[^`]*$|~{3,}|\$\$|(?:[-*+]|\d+\.)\s")
 
 
 def after_front_matter(lines: list[str]) -> int:
@@ -354,7 +368,7 @@ def render(md: str, equations: dict | None = None) -> tuple[str, str, str]:
 
 
 def _render(md: str, equations: dict | None) -> tuple[str, str, str, str]:
-    eqs = EQUATIONS if equations is None else equations
+    eqs = EQUATIONS if equations is None else {re.sub(r"\s+", " ", k).strip(): v for k, v in equations.items()}
     lines = md.split("\n")
     out: list[str] = []
     title = deck = title_id = ""
@@ -373,7 +387,7 @@ def _render(md: str, equations: dict | None) -> tuple[str, str, str, str]:
         st = lines[i].strip()
 
         # fenced code
-        m = re.match(r"^(`{3,}|~{3,})\s*([\w+.\-]*)", st)
+        m = re.match(r"^(`{3,}(?=[^`]*$)|~{3,})\s*([\w+.\-]*)", st)   # ```code``` in a sentence opens nothing
         if m:
             flush_para(para)
             fence, lang = m.group(1), m.group(2)
@@ -402,19 +416,34 @@ def _render(md: str, equations: dict | None) -> tuple[str, str, str, str]:
         # display maths
         if st.startswith("$$"):
             flush_para(para)
-            body = st
-            while body.count("$$") < 2 and i + 1 < n:
-                i += 1
-                body += " " + lines[i].strip()
-            tex = re.sub(r"\s+", " ", body.strip().strip("$").strip())
-            if body.count("$$") < 2:
-                unknown_eq.append(f"unterminated $$ block: {tex[:60]}")
+            parts, seg, k, rest = [], st[2:], i, None
+            while rest is None:
+                if m := re.match(r"((?:\\.|[^\\])*?)\$\$", seg):     # \$ is a dollar in the equation
+                    parts.append(m.group(1))
+                    rest = seg[m.end():].strip()
+                    break
+                parts.append(seg)
+                k += 1
+                if k == n:
+                    break
+                seg = lines[k].strip()
+            if rest is None:                         # never closed: it ends at the next empty line
+                k = i
+                while k + 1 < n and lines[k + 1].strip():
+                    k += 1
+                parts = [st[2:]] + lines[i + 1:k + 1]
+            tex = re.sub(r"\s+", " ", " ".join(parts)).strip()
             if tex in eqs:
                 out.append('<div class="eq">' + eqs[tex] + "</div>")
             else:
-                unknown_eq.append(tex)
                 out.append('<div class="eq eqfallback">' + esc(tex) + "</div>")
-            i += 1
+            if rest is None:
+                unknown_eq.append(f"unterminated $$ block: {tex[:60]}")
+            elif tex not in eqs:
+                unknown_eq.append(tex)
+            if rest:
+                para.append(rest)
+            i = k + 1
             continue
 
         # headings
@@ -488,8 +517,16 @@ def _render(md: str, equations: dict | None) -> tuple[str, str, str, str]:
             flush_para(para)
             ordered = m.group(1)[0].isdigit()
             items = []
+            inside = 0                               # the column where the current item's own text starts
             while i < n:
                 mm = item.match(lines[i].strip())
+                wide = lines[i].expandtabs(4)
+                left = len(wide) - len(wide.lstrip())
+                if mm and items and left >= inside and mm.group(1)[0].isdigit():
+                    end = re.search(r"([.:;!?])[*_)\]\"'”’]*$", items[-1])
+                    if mm.group(1) == "1." and end and (end.group(1) != "." or second_follows(lines, i, left)):
+                        break  # after a finished sentence it starts a list, which is set below this one
+                    mm = None  # in the middle of one it is the item's own text: a date, a year
                 if not mm:
                     # an indented continuation line belongs to the item above
                     if lines[i].startswith(("  ", "\t")) and lines[i].strip() and items:
@@ -500,6 +537,7 @@ def _render(md: str, equations: dict | None) -> tuple[str, str, str, str]:
                 if mm.group(1)[0].isdigit() != ordered:
                     break  # a bulleted list starting where a numbered one ended
                 items.append(mm.group(2))
+                inside = left + len(mm.group(1)) + 1
                 i += 1
             tag = "ol" if ordered else "ul"
             start_attr = ""
@@ -520,17 +558,33 @@ def _render(md: str, equations: dict | None) -> tuple[str, str, str, str]:
         i += 1
 
     flush_para(para)
-    body = "\n".join(out)
-
     # a first paragraph starting **Abstract.** becomes the abstract panel
-    body = re.sub(r"<p>(<strong>Abstract\.</strong>.*?)</p>",
-                  r'<div class="abstract"><p>\1</p></div>', body, count=1, flags=re.S)
+    first = next((k for k, x in enumerate(out) if x.startswith("<p>")), None)
+    if first is not None and out[first].startswith("<p><strong>Abstract.</strong>"):
+        out[first] = '<div class="abstract">' + out[first] + "</div>"
     # a closing italic — Name line becomes a signature
-    body = re.sub(r"<p><em>— ([^<]*)</em></p>", r'<p class="sig">— \1</p>', body, count=1)
+    for k in range(len(out) - 1, -1, -1):
+        if m := re.fullmatch(r"<p><em>— ([^<]*)</em></p>", out[k]):
+            out[k] = f'<p class="sig">— {m.group(1)}</p>'
+            break
+    body = "\n".join(out)
 
     for e in unknown_eq:
         print(f"warning: no hand-typeset form for equation: {e}", file=sys.stderr)
     return title, deck, body, title_id
+
+
+def second_follows(lines: list[str], i: int, left: int) -> bool:
+    """Whether the "1." on line i has a "2." below it, as far in. "Effective Jan." ends in a full stop too,
+    and the 1 after it is a date."""
+    for line in lines[i + 1:]:
+        if not line.strip():
+            return False                         # a blank line ends the list, so a 2 beyond it is not in it
+        wide = line.expandtabs(4)
+        at = len(wide) - len(wide.lstrip())
+        if at <= left:
+            return at == left and re.match(r"2\.\s", line.strip()) is not None
+    return False
 
 
 def build(md: str, src_name: str = "input.md", equations: dict | None = None,
@@ -538,17 +592,19 @@ def build(md: str, src_name: str = "input.md", equations: dict | None = None,
     """Markdown → a complete, standalone HTML document."""
     # A byline can open the essay or follow its title and optional subtitle.
     byline_html = ""
+    md = md.replace("\r\n", "\n")
     lines = md.split("\n")
     i = after_front_matter(lines)
     for heading in ("#", "###"):
         while i < len(lines) and not lines[i].strip():
             i += 1
-        if i == len(lines) or not re.match(heading + r"\s+", lines[i].strip()):
-            break
-        i += 1
+        if i < len(lines) and re.match(heading + r"\s+", lines[i].strip()):
+            i += 1
     while i < len(lines) and not lines[i].strip():
         i += 1
-    if i < len(lines) and (m := re.match(r"^\*\*(.+?)\*\*[ \t]*·[ \t]*(.+)$", lines[i])):
+    below = lines[i + 1].strip() if i + 1 < len(lines) else ""
+    alone = not below or STARTS_BLOCK.match(below)      # else it is the first line of a paragraph
+    if alone and i < len(lines) and (m := re.match(r"^\*\*(.+?)\*\*[ \t]*·[ \t]*(.+)$", lines[i])):
         byline_html = f"<b>{esc(m.group(1))}</b> · {esc(m.group(2))}"
         lines[i] = ""
         md = "\n".join(lines)
@@ -572,7 +628,7 @@ def build(md: str, src_name: str = "input.md", equations: dict | None = None,
 {f'<p class="deck">{deck}</p>' if deck else ''}
 {f'<p class="byline">{byline_html}</p>' if byline_html else ''}
 {body}
-{f'<footer>{foot.format(src=esc(src_name))}</footer>' if foot else ''}
+{f'<footer>{foot.replace("{src}", esc(src_name))}</footer>' if foot else ''}
 </div>
 <script>{JS}</script>
 </body></html>
