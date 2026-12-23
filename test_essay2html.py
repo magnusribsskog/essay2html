@@ -111,6 +111,17 @@ class Regressions(unittest.TestCase):
         self.assertNotIn('class="byline"', page)
         self.assertIn("<strong>Note.</strong>", page)
 
+    def test_byline_shape_after_opening_prose_stays_in_place(self):
+        page = build("# Essay\n\nIntroduction.\n\n**Cost** · per reader\n")
+        self.assertNotIn('class="byline"', page)
+        self.assertIn("<p>Introduction.</p>\n<p><strong>Cost</strong> · per reader</p>", page)
+
+    def test_byline_lookup_skips_front_matter(self):
+        src = "---\nnotes: |\n  draft\n**Hidden** · metadata\n...\n# Essay\n### Deck\n**Author** · date"
+        page = build(src)
+        self.assertNotIn("Hidden", page)
+        self.assertIn('<p class="byline"><b>Author</b> · date</p>', page)
+
     def test_byline_at_the_head_is_lifted(self):
         page = build("# T\n\n**Florence** · 2026-08-07 · Rev. 4\n\nbody\n")
         self.assertIn('<p class="byline"><b>Florence</b> · 2026-08-07 · Rev. 4</p>', page)
@@ -119,6 +130,12 @@ class Regressions(unittest.TestCase):
         out = body("1. one\n2. two\n\n- alpha\n- beta\n")
         self.assertIn("<ol><li>one</li><li>two</li></ol>", out)
         self.assertIn("<ul><li>alpha</li><li>beta</li></ul>", out)
+
+    def test_ordered_list_preserves_its_start(self):
+        for marker, start in [("7", "7"), ("0", "0"), ("٠٧", "7")]:
+            with self.subTest(marker=marker):
+                out = body(f"{marker}. first\n1. second")
+                self.assertEqual(out, f'<ol start="{start}"><li>first</li><li>second</li></ol>')
 
     def test_front_matter_is_not_prose(self):
         out = body("---\ntitle: x\ntags: [a]\n---\n\nreal text\n")
@@ -130,9 +147,27 @@ class Regressions(unittest.TestCase):
         self.assertNotIn("\x00", md("literal \x00c0\x00 marker `real`"))
 
 
+class HeadingLinks(unittest.TestCase):
+    def test_fragment_matches_visible_heading_text(self):
+        result = body("[Read results](#résultats-par-été)\n\n## **Résultats** par `été`!")
+        self.assertIn('href="#résultats-par-été"', result)
+        self.assertIn('<h2 id="résultats-par-été">', result)
+
+    def test_title_and_sections_share_ids_in_source_order(self):
+        for first_level, second_level in ((1, 2), (2, 1)):
+            page = build(f"{'#' * first_level} Notes\n\n{'#' * second_level} Notes")
+            self.assertIn(f'<h{first_level} id="notes">', page)
+            self.assertIn(f'<h{second_level} id="notes-1">', page)
+
+    def test_duplicate_and_explicitly_numbered_headings(self):
+        result = body("## Notes\n## Notes-1\n### Notes\n#### Notes")
+        for fragment in ("notes", "notes-1", "notes-2", "notes-3"):
+            self.assertEqual(result.count(f'id="{fragment}"'), 1)
+
+
 class Blocks(unittest.TestCase):
     def test_headings(self):
-        self.assertIn("<h2>Section</h2>", body("# T\n\n## Section\n"))
+        self.assertIn('<h2 id="section">Section</h2>', body("# T\n\n## Section\n"))
 
     def test_deck(self):
         title, deck, _ = render("# Title\n\n### A subtitle\n\nbody\n")

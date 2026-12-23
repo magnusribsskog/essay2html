@@ -323,21 +323,42 @@ def alignments(sep: str) -> list[str]:
     return out
 
 
+def after_front_matter(lines: list[str]) -> int:
+    if lines and lines[0].strip() == "---":
+        for i in range(1, len(lines)):
+            if lines[i].strip() in ("---", "..."):
+                return i + 1
+    return 0
+
+
+def heading_id(heading_html: str, used_ids: dict[str, int]) -> str:
+    """Give a heading a fragment ID based on its visible words."""
+    visible = html.unescape(re.sub(r"<[^>]+>", "", heading_html)).lower()
+    base = "-".join(re.sub(r"[^\w\s-]", "", visible).split()) or "section"
+    candidate = base
+    suffix = used_ids.get(base, 1)
+    while candidate in used_ids:
+        candidate = f"{base}-{suffix}"
+        suffix += 1
+    used_ids[base] = suffix
+    used_ids[candidate] = 1
+    return candidate
+
+
 def render(md: str, equations: dict | None = None) -> tuple[str, str, str]:
     """Markdown → (title_html, deck_html, body_html)."""
+    title, deck, body, _ = _render(md, equations)
+    return title, deck, body
+
+
+def _render(md: str, equations: dict | None) -> tuple[str, str, str, str]:
     eqs = EQUATIONS if equations is None else equations
     lines = md.split("\n")
     out: list[str] = []
-    title = deck = ""
-    i, n = 0, len(lines)
+    title = deck = title_id = ""
+    used_ids: dict[str, int] = {}
+    i, n = after_front_matter(lines), len(lines)
     unknown_eq: list[str] = []
-
-    # YAML front matter, if any, is metadata and not prose.
-    if lines and lines[0].strip() == "---":
-        for j in range(1, n):
-            if lines[j].strip() in ("---", "..."):
-                i = j + 1
-                break
 
     def flush_para(buf):
         if buf:
@@ -401,10 +422,12 @@ def render(md: str, equations: dict | None = None) -> tuple[str, str, str]:
             lvl, txt = len(m.group(1)), inline(esc(m.group(2)))
             if lvl == 1 and not title:
                 title = txt
+                title_id = heading_id(txt, used_ids)
             elif lvl == 3 and not deck and not out:
                 deck = txt
             else:
-                out.append(f"<h{lvl}>{txt}</h{lvl}>")
+                fragment = heading_id(txt, used_ids)
+                out.append(f'<h{lvl} id="{fragment}">{txt}</h{lvl}>')
             i += 1
             continue
 
@@ -472,7 +495,13 @@ def render(md: str, equations: dict | None = None) -> tuple[str, str, str]:
                 items.append(mm.group(2))
                 i += 1
             tag = "ol" if ordered else "ul"
-            out.append(f"<{tag}>" + "".join(f"<li>{inline(esc(x))}</li>" for x in items) + f"</{tag}>")
+            start_attr = ""
+            if ordered:
+                digits = m.group(1)[:-1]
+                start = "".join(str(int(d)) for d in digits).lstrip("0") or "0"
+                if start != "1":
+                    start_attr = f' start="{start}"'
+            out.append(f"<{tag}{start_attr}>" + "".join(f"<li>{inline(esc(x))}</li>" for x in items) + f"</{tag}>")
             continue
 
         if not st:
@@ -494,33 +523,30 @@ def render(md: str, equations: dict | None = None) -> tuple[str, str, str]:
 
     for e in unknown_eq:
         print(f"warning: no hand-typeset form for equation: {e}", file=sys.stderr)
-    return title, deck, body
+    return title, deck, body, title_id
 
 
 def build(md: str, src_name: str = "input.md", equations: dict | None = None,
           footer: str | None = None) -> str:
     """Markdown → a complete, standalone HTML document."""
-    # The byline (**Author** · date · rev) is chrome, not prose. Only the
-    # head of the document is searched, so a bold sentence in the body that
-    # happens to contain a middot is not mistaken for it.
+    # A byline can open the essay or follow its title and optional subtitle.
     byline_html = ""
-    lines, fence = md.split("\n"), None
-    for k, line in enumerate(lines[:15]):
-        st = line.strip()
-        if fence:                            # a line inside fenced code is never the byline
-            if re.match(re.escape(fence[0]) + "{%d,}$" % len(fence), st):
-                fence = None
-            continue
-        if f := re.match(r"^(`{3,}|~{3,})", st):
-            fence = f.group(1)
-            continue
-        if m := re.match(r"^\*\*(.+?)\*\*[ \t]*·[ \t]*(.+)$", line):
-            byline_html = f"<b>{esc(m.group(1))}</b> · {esc(m.group(2))}"
-            lines[k] = ""
-            md = "\n".join(lines)
+    lines = md.split("\n")
+    i = after_front_matter(lines)
+    for heading in ("#", "###"):
+        while i < len(lines) and not lines[i].strip():
+            i += 1
+        if i == len(lines) or not re.match(heading + r"\s+", lines[i].strip()):
             break
+        i += 1
+    while i < len(lines) and not lines[i].strip():
+        i += 1
+    if i < len(lines) and (m := re.match(r"^\*\*(.+?)\*\*[ \t]*·[ \t]*(.+)$", lines[i])):
+        byline_html = f"<b>{esc(m.group(1))}</b> · {esc(m.group(2))}"
+        lines[i] = ""
+        md = "\n".join(lines)
 
-    title_html, deck, body = render(md, equations)
+    title_html, deck, body, title_id = _render(md, equations)
     # title_html is already escaped; strip our own generated tags for <title>
     title_text = re.sub(r"<[^>]+>", "", title_html)
     foot = DEFAULT_FOOTER if footer is None else footer
@@ -535,7 +561,7 @@ def build(md: str, src_name: str = "input.md", equations: dict | None = None,
 <script>{HEAD_JS}</script>
 </head><body>
 <div class="wrap">
-{f'<h1>{title_html}</h1>' if title_html else ''}
+{f'<h1 id="{title_id}">{title_html}</h1>' if title_html else ''}
 {f'<p class="deck">{deck}</p>' if deck else ''}
 {f'<p class="byline">{byline_html}</p>' if byline_html else ''}
 {body}
