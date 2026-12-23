@@ -3,9 +3,12 @@
 Render a Markdown essay to **one standalone HTML file**. No dependencies, no
 build step, no network — at render time or at read time.
 
+Download or clone this repository, open a terminal in its folder, and try it on
+the essay that comes with it:
+
 ```sh
-python3 essay2html.py essay.md          # → essay.html
-python3 essay2html.py essay.md -o -     # → stdout
+python3 essay2html.py example.md          # → example.html
+python3 essay2html.py example.md -o -     # → stdout
 ```
 
 That's it. One Python file, standard library only, Python 3.9+. The output is a
@@ -20,8 +23,8 @@ A page designed for reading long prose, not for looking like a webpage:
 - A measure of ~41rem, serif, generous leading — the shape of a book page.
 - Light and dark themes, following the system by default, with a toggle that
   remembers your choice. No flash on load.
-- A print stylesheet that drops the chrome and avoids breaking tables and code
-  blocks across pages.
+- A print stylesheet that drops the chrome and avoids breaking code blocks,
+  quotations and table rows across pages.
 - Structural flourishes for essays: a `### subtitle` right after the title
   becomes a deck, a `**Author** · date` line becomes a byline, a paragraph
   starting `**Abstract.**` becomes a set-off panel, and a closing `*— Name*`
@@ -39,8 +42,9 @@ A small allowlist of inline HTML passes through — `<i> <b> <em> <strong> <sub>
 cannot be written in Markdown, and GitHub renders those tags too, so the source
 stays correct in both places. Everything else that looks like a tag is escaped.
 
-Not supported, deliberately: nested lists, reference links, footnotes, inline
-HTML beyond the allowlist, images. This renders essays. If you need a full
+Not supported, deliberately: nested lists, reference links, footnotes, images,
+headings below `####`, `_underscore_` emphasis, `<https://…>` links, and inline
+HTML beyond the allowlist. This renders essays. If you need a full
 CommonMark implementation, use one.
 
 ## Maths
@@ -50,9 +54,9 @@ looked up in the `EQUATIONS` table by its LaTeX source (whitespace-normalised)
 and rendered as HTML and CSS — a `.frac` is a two-line stacked span with a
 border for the rule, not a font glyph and not a layout engine.
 
-This is a real trade. MathJax and KaTeX will typeset anything; they also cost a
-multi-megabyte payload, a network request or a vendored bundle, and a layout
-shift after first paint. An essay usually has five equations, and typing five
+This is a real trade. MathJax and KaTeX will typeset anything; they also cost
+hundreds of kilobytes or more, a network request or a vendored bundle, and
+often a layout shift after first paint. An essay usually has five equations, and typing five
 equations by hand costs less than all of that. An unknown equation falls back to
 monospace LaTeX and prints a warning to stderr, so it never ships ugly and
 silent.

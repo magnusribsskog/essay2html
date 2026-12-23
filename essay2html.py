@@ -270,6 +270,8 @@ def inline(s: str) -> str:
     # the URL may contain one level of balanced parens: .../Foo_(disambiguation)
     s = re.sub(r"\[([^\]]+)\]\(((?:[^()\s]|\([^()\s]*\))+)\)", keep_link, s)
 
+    # Both at once, before either alone, so the tags close in the order they opened.
+    s = re.sub(r"(?<![\w*])\*\*\*(\S[^*\n]*?\S|[^\s*])\*\*\*(?![*A-Za-z0-9])", r"<strong><em>\1</em></strong>", s)
     s = re.sub(r"\*\*(\S(?:[^*]|\*(?!\*))*?\S|\S)\*\*", r"<strong>\1</strong>", s, flags=re.S)
     # Emphasis markers must hug non-space (so 5 * 4 * 3 stays arithmetic) and
     # may close before `_` (so *k*_B works), but never mid-word.
@@ -467,11 +469,16 @@ def _render(md: str, equations: dict | None) -> tuple[str, str, str, str]:
         # blockquote
         if st.startswith(">"):
             flush_para(para)
-            buf = []
+            paras = [[]]                         # a bare ">" separates paragraphs
             while i < n and lines[i].strip().startswith(">"):
-                buf.append(lines[i].strip().lstrip(">").strip())
+                text = lines[i].strip().lstrip(">").strip()
+                if text:
+                    paras[-1].append(text)
+                elif paras[-1]:
+                    paras.append([])
                 i += 1
-            out.append("<blockquote><p>" + inline(esc(" ".join(buf))) + "</p></blockquote>")
+            out.append("<blockquote>" + "".join("<p>" + inline(esc(" ".join(p))) + "</p>" for p in paras if p)
+                       + "</blockquote>")
             continue
 
         # lists
@@ -590,7 +597,11 @@ def main():
         eqs.update({re.sub(r"\s+", " ", k).strip(): v for k, v in extra.items()})
 
     footer = "" if a.no_footer else a.footer
-    page = build(a.src.read_text(encoding="utf-8"), a.src.name, eqs, footer)
+    try:
+        source = a.src.read_text(encoding="utf-8")
+    except OSError as err:
+        ap.exit(1, f"essay2html: cannot read {a.src}: {err.strerror}\n")
+    page = build(source, a.src.name, eqs, footer)
 
     if str(a.out) == "-":
         sys.stdout.write(page)
