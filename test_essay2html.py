@@ -239,5 +239,32 @@ class Review(unittest.TestCase):
     def test_math_fence_is_display_maths(self):
         self.assertIn('class="eq', body("```math\nx^2\n```\n"))
 
+
+class TableCells(unittest.TestCase):
+    """Table splitting must keep code spans literal and respect backslash parity."""
+
+    def test_split_cells_preserves_backslashes_inside_inline_code_and_escaped_backslash_before_pipe(self):
+        with self.subTest("code_span_ending_with_backslash"):
+            _, _, out = render("| Path | Meaning |\n|---|---|\n| `C:\\` | Root dir |\n")
+            self.assertIn("<td><code>C:\\</code></td>", out)
+            self.assertIn("<td>Root dir</td>", out)
+
+        with self.subTest("regex_escape_inside_code_span"):
+            _, _, out = render("| Regex | Meaning |\n|---|---|\n| `\\.` | literal dot |\n")
+            self.assertIn("<td><code>\\.</code></td>", out)
+
+        with self.subTest("escaped_backslash_before_closing_pipe"):
+            self.assertEqual(split_cells(r"| a | b \\|"), ["a", "b \\"])
+
+    def test_escaped_trailing_pipe_stays_literal(self):
+        self.assertEqual(split_cells(r"| a | b \|"), ["a", "b |"])
+
+    def test_double_backtick_code_span_with_pipe_stays_in_one_cell(self):
+        self.assertEqual(split_cells("| ``a | b`` | c |"), ["``a | b``", "c"])
+
+    def test_unclosed_backtick_in_cell_does_not_swallow_next_column(self):
+        self.assertEqual(split_cells("| a ` typo | next |"), ["a ` typo", "next"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

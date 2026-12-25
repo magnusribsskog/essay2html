@@ -287,27 +287,56 @@ def split_cells(row: str) -> list[str]:
     row = row.strip()
     if row.startswith("|"):
         row = row[1:]
-    if row.endswith("|") and not row.endswith("\\|"):
-        row = row[:-1]
+    if row.endswith("|"):
+        bs = len(row) - 1 - len(row[:-1].rstrip("\\"))
+        if bs % 2 == 0:
+            row = row[:-1]
     cells: list[str] = []
     buf: list[str] = []
-    in_code = False
+    code_ticks = 0
     pending = False
-    for ch in row:
+    i, n = 0, len(row)
+    while i < n:
+        ch = row[i]
+        if code_ticks:
+            # Inside a code span, backslashes and pipes are literal until a
+            # matching run of exactly `code_ticks` backticks closes it.
+            if ch == "`":
+                j = i
+                while j < n and row[j] == "`":
+                    j += 1
+                buf.append(row[i:j])
+                if j - i == code_ticks:
+                    code_ticks = 0
+                i = j
+            else:
+                buf.append(ch)
+                i += 1
+            continue
         if pending:
             # A backslash only escapes punctuation; C:\new keeps its backslash.
             buf.append(ch if not ch.isalnum() else "\\" + ch)
             pending = False
+            i += 1
         elif ch == "\\":
             pending = True
+            i += 1
         elif ch == "`":
-            in_code = not in_code
-            buf.append(ch)
-        elif ch == "|" and not in_code:
+            j = i
+            while j < n and row[j] == "`":
+                j += 1
+            run = j - i
+            if re.search(r"(?<!`)" + "`" * run + r"(?!`)", row[j:]):
+                code_ticks = run
+            buf.append(row[i:j])
+            i = j
+        elif ch == "|":
             cells.append("".join(buf).strip())
             buf = []
+            i += 1
         else:
             buf.append(ch)
+            i += 1
     if pending:
         buf.append("\\")
     cells.append("".join(buf).strip())
