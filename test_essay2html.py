@@ -10,6 +10,8 @@ from html.parser import HTMLParser
 import io
 from pathlib import Path
 import random
+
+
 import re
 import subprocess
 import sys
@@ -933,6 +935,154 @@ class WordAndStructurePreservation(unittest.TestCase):
                 if actual_counts[k] != expected_counts[k]
             }
             self.assertEqual(diffs, {}, f"doc #{doc_id} structural mismatch (got, want) {diffs}:\n{src}")
+
+
+class InlineAndEnds(unittest.TestCase):
+    """Nested emphasis, non-ASCII Latin emphasis boundaries, abstract preambles, and signatures."""
+
+    def _inline_structure(self, html_fragment):
+        class _Parser(HTMLParser):
+            def __init__(self):
+                super().__init__(convert_charrefs=False)
+                self.counts = Counter()
+                self.errors = []
+                self.stack = []
+
+            def handle_starttag(self, tag, attrs):
+                self.counts[tag] += 1
+                if tag != "br":
+                    self.stack.append(tag)
+
+            def handle_endtag(self, tag):
+                if tag == "br":
+                    return
+                if not self.stack or self.stack[-1] != tag:
+                    self.errors.append(f"unexpected </{tag}> with open {self.stack!r}")
+                else:
+                    self.stack.pop()
+
+        p = _Parser()
+        p.feed(html_fragment)
+        p.close()
+        if p.stack:
+            p.errors.append(f"unclosed {p.stack!r}")
+        return p.counts, p.errors
+
+    def test_combined_bold_and_italic_nests_cleanly(self):
+        cases = [
+            ("triple_asterisks", "a ***bold italic*** b", "a <strong><em>bold italic</em></strong> b", {"strong": 1, "em": 1}),
+            ("italic_at_end_of_bold", "**bold *and italic***", "<strong>bold <em>and italic</em></strong>", {"strong": 1, "em": 1}),
+            ("bold_at_end_of_italic", "*italic **and bold***", "<em>italic <strong>and bold</strong></em>", {"strong": 1, "em": 1}),
+            ("italic_at_start_of_bold", "***italic* and bold**", "<strong><em>italic</em> and bold</strong>", {"strong": 1, "em": 1}),
+            ("bold_at_start_of_italic", "***bold** and italic*", "<em><strong>bold</strong> and italic</em>", {"strong": 1, "em": 1}),
+            ("two_italics_inside_bold", "***one* and *two***", "<strong><em>one</em> and <em>two</em></strong>", {"strong": 1, "em": 2}),
+        ]
+        for name, src, want, want_counts in cases:
+            with self.subTest(name):
+                out = md(src)
+                self.assertEqual(out, want)
+                counts, errors = self._inline_structure(out)
+                self.assertEqual(errors, [], f"misnested HTML: {out}")
+                for tag, n in want_counts.items():
+                    self.assertEqual(counts[tag], n)
+
+    def test_emphasis_blocks_non_ascii_latin_while_keeping_math(self):
+        for name, src, want in (
+            ("subscript_zero", "*u*₀", "<em>u</em>₀"),
+            ("subscript_two", "*E*₂", "<em>E</em>₂"),
+            ("subscript_one", "*q*₁", "<em>q</em>₁"),
+            ("superscript_two", "*x*²", "<em>x</em>²"),
+            ("superscript_n", "*x*ⁿ", "<em>x</em>ⁿ"),
+            ("subscript_i", "*a*ᵢ", "<em>a</em>ᵢ"),
+            ("greek_lambda", "*C*λ", "<em>C</em>λ"),
+            ("greek_pi", "*k*π", "<em>k</em>π"),
+            ("greek_alpha", "*T*α", "<em>T</em>α"),
+            ("underscore", "*k*_B", "<em>k</em>_B"),
+            ("times_sign", "*a*×*b*", "<em>a</em>×<em>b</em>"),
+        ):
+            with self.subTest(name):
+                self.assertEqual(md(src), want)
+
+        for name, src in (
+            ("norwegian_o", "*b*ø"),
+            ("norwegian_aa", "*b*å"),
+            ("accented_e", "*r*ésumé"),
+            ("mid_word_norwegian", "a*b*ø"),
+            ("ascii_letter", "*b*c"),
+            ("ascii_digit", "*b*1"),
+        ):
+            with self.subTest(name):
+                self.assertEqual(md(src), src)
+        self.assertNotIn("<em>", md("***b***å"))
+
+    def test_abstract_panel_after_version_line_rule_or_epigraph(self):
+        with self.subTest("after_version_line"):
+            page = build("# Title\n\nManuscript, third version, 24 December 2026.\n\n**Abstract.** The claim.\n")
+            self.assertEqual(page.count('class="abstract"'), 1)
+
+        with self.subTest("after_version_line_and_rule"):
+            page = build("# Title\n\nManuscript, third version.\n\n---\n\n**Abstract.** The claim.\n")
+            self.assertEqual(page.count('class="abstract"'), 1)
+
+        with self.subTest("after_epigraph"):
+            page = build("# Title\n\n> Quote.\n\n*— Plato*\n\n**Abstract.** The claim.\n")
+            self.assertEqual(page.count('class="abstract"'), 1)
+
+        with self.subTest("render_directly_with_byline_before_abstract"):
+            out = body("# Title\n\n**Author** · 2026-12-24\n\n**Abstract.** The claim.\n")
+            self.assertEqual(out.count('class="abstract"'), 1)
+
+        with self.subTest("not_after_section_heading_or_deep_prose"):
+            self.assertNotIn('class="abstract"', body("## Notes\n\n**Abstract.** Not opening.\n"))
+            self.assertNotIn('class="abstract"', body("One.\n\nTwo.\n\nThree.\n\n**Abstract.** Too late.\n"))
+
+    def test_signature_with_epigraphs_and_ps(self):
+        with self.subTest("signature_before_rule_and_ps"):
+            out = body("Body paragraph.\n\n*— Florence*\n\n---\n\nP.S. Remember this.\n")
+            self.assertEqual(out.count('class="sig"'), 1)
+            self.assertIn('<p class="sig">— Florence</p>', out)
+
+        with self.subTest("signature_before_ps_without_rule"):
+            out = body("Body paragraph.\n\n*— Florence*\n\nP.S. Remember this.\n")
+            self.assertEqual(out.count('class="sig"'), 1)
+            self.assertIn('<p class="sig">— Florence</p>', out)
+
+        with self.subTest("signature_before_rule_and_references_with_epigraph"):
+            src = (
+                "> An epigraph.\n\n*— Plato*\n\n"
+                "Body paragraph.\n\n*— Florence*\n\n---\n\n## References\n\n1. Smith (2020).\n"
+            )
+            out = body(src)
+            self.assertNotIn('<p class="sig">— Plato</p>', out)
+            self.assertEqual(out.count('class="sig"'), 1)
+            self.assertIn('<p class="sig">— Florence</p>', out)
+
+        with self.subTest("opening_blockquote_epigraph_is_not_signature"):
+            out = body("> Quote.\n\n*— Plato*\n\n---\n\nBody paragraph.\n")
+            self.assertNotIn('class="sig"', out)
+
+        with self.subTest("opening_italic_epigraph_is_not_signature"):
+            out = body("*An epigraph line.*\n\n*— Plato*\n\n---\n\nBody paragraph.\n")
+            self.assertNotIn('class="sig"', out)
+
+        with self.subTest("mid_body_blockquote_attribution_is_not_signature"):
+            out = body("Opening.\n\n> A remark.\n\n*— Aristotle*\n\n---\n\nClosing.\n")
+            self.assertNotIn('class="sig"', out)
+
+        with self.subTest("closing_valediction_before_signature_keeps_sig"):
+            out = body("Body paragraph.\n\n*With best wishes,*\n\n*— Florence*\n")
+            self.assertEqual(out.count('class="sig"'), 1)
+            self.assertIn('<p class="sig">— Florence</p>', out)
+
+        with self.subTest("ps_ending_in_blockquote_attribution_styles_main_signature"):
+            src = (
+                "Body paragraph.\n\n*— Florence*\n\n---\n\n"
+                "P.S. Remember:\n\n> Know thyself.\n\n*— Plato*\n"
+            )
+            out = body(src)
+            self.assertEqual(out.count('class="sig"'), 1)
+            self.assertIn('<p class="sig">— Florence</p>', out)
+            self.assertNotIn('<p class="sig">— Plato</p>', out)
 
 
 if __name__ == "__main__":
