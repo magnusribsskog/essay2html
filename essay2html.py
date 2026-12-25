@@ -273,13 +273,31 @@ def inline(s: str) -> str:
     # The few tags allowed in prose come back only outside code and link targets.
     s = INLINE_TAGS.sub(r"<\1>", s)
 
+    em_right = r"(?![*0-9A-Za-z\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u024f\u1e00-\u1eff])"
+
+    def keep_bold(m):
+        lead, inner, trail = m.group(1), m.group(2), m.group(3)
+        if lead and trail and inner.count("*") >= 2 and inner.count("*") % 2 == 0:
+            if not (m.start() > 0 and s[m.start() - 1].isalnum()) and not (
+                m.end() < len(s) and s[m.end()].isalnum()
+            ):
+                inner = "*" + inner + "*"
+                lead = trail = ""
+        if lead and inner.count("*") % 2 == 1:
+            inner = "*" + inner
+            lead = ""
+        if trail and inner.count("*") % 2 == 1:
+            inner = inner + "*"
+            trail = ""
+        return lead + "<strong>" + inner + "</strong>" + trail
+
     # Both at once, before either alone, so the tags close in the order they opened.
-    s = re.sub(r"(?<![\w*])\*\*\*(\S[^*\n]*?\S|[^\s*])\*\*\*(?![*A-Za-z0-9])", r"<strong><em>\1</em></strong>", s)
-    s = re.sub(r"\*\*(\S(?:[^*]|\*(?!\*))*?\S|\S)\*\*(?!\*)", r"<strong>\1</strong>", s, flags=re.S)
+    s = re.sub(r"(?<![\w*])\*\*\*(\S[^*\n]*?\S|[^\s*])\*\*\*" + em_right, r"<strong><em>\1</em></strong>", s)
+    s = re.sub(r"(\*?)\*\*([^\s*](?:[^*]|\*(?!\*))*?[^\s*]|[^\s*])\*\*(\*?)", keep_bold, s, flags=re.S)
     # Emphasis markers must hug non-space (so 5 * 4 * 3 stays arithmetic) and
-    # may close before `_` (so *k*_B works), but never mid-word. The letters are
-    # ASCII on purpose: *H*₂, *r*³ and *C*λ are how our essays write mathematics.
-    s = re.sub(r"(?<![\w*])\*(\S[^*\n]*?\S|\S)\*(?![*A-Za-z0-9])", r"<em>\1</em>", s, flags=re.S)
+    # may close before `_` (*k*_B), subscripts/superscripts (*H*₂, *r*³) and
+    # Greek (*C*λ), but never before an ASCII digit or Latin letter (*b*å, *r*ésumé).
+    s = re.sub(r"(?<![\w*])\*(\S[^*\n]*?\S|\S)\*" + em_right, r"<em>\1</em>", s, flags=re.S)
 
     return PH_ANY.sub(lambda m: stash[int(m.group(2))], s)
 
@@ -558,15 +576,41 @@ def _render(md: str, equations: dict | None) -> tuple[str, str, str, str]:
         i += 1
 
     flush_para(para)
-    # a first paragraph starting **Abstract.** becomes the abstract panel
-    first = next((k for k, x in enumerate(out) if x.startswith("<p>")), None)
-    if first is not None and out[first].startswith("<p><strong>Abstract.</strong>"):
-        out[first] = '<div class="abstract">' + out[first] + "</div>"
-    # a closing italic — Name line becomes a signature
+    # An opening paragraph starting **Abstract.** becomes the abstract panel,
+    # allowing up to two preamble blocks (e.g. a version line or epigraph,
+    # optionally separated by a rule) before the first section.
+    preamble = 0
+    for k, blk in enumerate(out):
+        if blk.startswith("<p><strong>Abstract.</strong>") and blk.endswith("</p>"):
+            out[k] = f'<div class="abstract">{blk}</div>'
+            break
+        if blk == "<hr>":
+            continue
+        if blk.startswith(("<p>", "<blockquote>")) and preamble < 2:
+            preamble += 1
+            continue
+        break
+
+    # A closing italic — Name line becomes the signature, either at the end or
+    # right before a rule or P.S. after real body text — never a blockquote
+    # attribution or an opening epigraph.
+    def is_body_block(b: str) -> bool:
+        return not (
+            b == "<hr>"
+            or b.startswith(("<blockquote>", '<div class="abstract">'))
+            or re.fullmatch(r"<p><em>[^<]*</em></p>", b)
+        )
+
     for k in range(len(out) - 1, -1, -1):
         if m := re.fullmatch(r"<p><em>— ([^<]*)</em></p>", out[k]):
-            out[k] = f'<p class="sig">— {m.group(1)}</p>'
-            break
+            if k > 0 and out[k - 1].startswith("<blockquote>"):
+                continue
+            if k == len(out) - 1 or (
+                (out[k + 1] == "<hr>" or re.match(r"<p>(?:<(?:strong|em)>)?P\.S\.", out[k + 1]))
+                and any(is_body_block(b) for b in out[:k])
+            ):
+                out[k] = f'<p class="sig">— {m.group(1)}</p>'
+                break
     body = "\n".join(out)
 
     for e in unknown_eq:
