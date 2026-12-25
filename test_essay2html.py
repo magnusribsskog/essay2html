@@ -3,15 +3,19 @@
 
 Every test under "regressions" corresponds to a bug that shipped once.
 """
+from collections import Counter
+from contextlib import redirect_stderr
+import html
+from html.parser import HTMLParser
 import io
+from pathlib import Path
+import random
 import re
 import subprocess
 import sys
 import unittest
-from contextlib import redirect_stderr
-from pathlib import Path
 
-from essay2html import build, esc, inline, render, split_cells
+from essay2html import EQUATIONS, after_front_matter, build, esc, inline, render, split_cells
 
 
 def md(s):
@@ -441,6 +445,494 @@ class WhatTheEssaysNeed(unittest.TestCase):
 
     def test_windows_line_ends_leave_nothing_behind(self):
         self.assertEqual(build("# T\r\n\r\n**A** · 2026\r\n\r\nHi.\r\n"), build("# T\n\n**A** · 2026\n\nHi.\n"))
+
+
+class LostText(unittest.TestCase):
+    """Prose and numbers must never be silently eaten or melted into adjacent items."""
+
+    def test_leading_horizontal_rule_followed_by_second_rule_does_not_eat_prose(self):
+        src = "---\n\nFirst half of essay.\n\n---\n\nSecond half.\n"
+        out = body(src)
+        self.assertIn("First half of essay.", out)
+        self.assertIn("Second half.", out)
+        # Empty YAML front matter and real YAML front matter still strip cleanly.
+        self.assertEqual(body("---\n---\n\nReal body.\n"), "<p>Real body.</p>")
+        self.assertEqual(body("---\ntitle: X\n---\n\nReal body.\n"), "<p>Real body.</p>")
+
+    def test_wrapped_paragraph_line_starting_with_year_or_date_stays_prose(self):
+        with self.subTest("wrapped_year"):
+            out = body("Orwell wrote a novel titled\n1984. It was published in June.\n")
+            self.assertNotIn("<ol", out)
+            self.assertIn("1984. It was published in June.", out)
+
+        with self.subTest("wrapped_one_after_month_or_abbreviation"):
+            for src, want in (
+                ("This policy took effect on January\n1. It remains in force.\n",
+                 "January 1. It remains in force."),
+                ("See Fig.\n1. The curve rises.\n",
+                 "See Fig. 1. The curve rises."),
+            ):
+                out = body(src)
+                self.assertNotIn("<ol", out)
+                self.assertIn(want, out)
+
+        with self.subTest("consecutive_continued_list_after_paragraph_still_becomes_list"):
+            out = body("Additions after goal 6:\n7. First\n8. Second\n9. Third\n")
+            self.assertIn('<ol start="7"><li>First</li><li>Second</li><li>Third</li></ol>', out)
+
+        with self.subTest("numbered_list_after_paragraph_still_becomes_list"):
+            out = body("Two things:\n1. First.\n2. Second.\n")
+            self.assertIn("<ol><li>First.</li><li>Second.</li></ol>", out)
+
+    def test_two_space_indented_number_in_numbered_list_is_not_dropped(self):
+        out = body("1. Orwell wrote a novel titled\n  1984. It was published in 1949.\n")
+        self.assertEqual(out.count("<li>"), 1, out)
+        self.assertIn("1984. It was published in 1949.", out)
+
+        out2 = body("10. Ten ends in May\n  2. And goes on.\n11. Eleven\n")
+        self.assertEqual(out2.count("<li>"), 2, out2)
+        self.assertIn("May 2. And goes on.", out2)
+
+    def test_numbered_items_under_bullets_and_under_numbers(self):
+        with self.subTest("numbered_under_bullets"):
+            out = body("- main\n  1. sub one\n  2. sub two\n- next\n")
+            self.assertEqual(out.count("<li>"), 4, out)
+            self.assertIn("<ol><li>sub one</li><li>sub two</li></ol>", out)
+
+        with self.subTest("numbered_under_numbers"):
+            out = body("1. main\n   1. sub one\n   2. sub two\n2. next\n")
+            self.assertEqual(
+                out,
+                "<ol><li>main</li></ol>\n<ol><li>sub one</li><li>sub two</li></ol>\n<ol start=\"2\"><li>next</li></ol>",
+            )
+
+        with self.subTest("bullets_under_bullets_and_wrapped_year"):
+            out = body("- top\n  - Orwell wrote\n    1984. It was famous.\n  - tail\n")
+            self.assertEqual(out.count("<li>"), 3, out)
+            self.assertIn("<li>Orwell wrote 1984. It was famous.</li>", out)
+
+
+def _wrap_fragment(page_html):
+    m = re.search(r'<div class="wrap">(.*?)</div>\s*<script>', page_html, re.S)
+    chunk = m.group(1) if m else page_html
+    return re.sub(r"<footer>.*?</footer>", "", chunk, flags=re.S)
+
+
+def _visible_page_text(page_html):
+    return html.unescape(re.sub(r"<[^>]+>", " ", _wrap_fragment(page_html)))
+
+
+class _StructureParser(HTMLParser):
+    """Parse rendered body HTML into structural element counts and nesting errors."""
+
+    VOID = frozenset({"hr", "br", "meta", "img", "input", "link"})
+
+    def __init__(self):
+        super().__init__(convert_charrefs=False)
+        self.counts = Counter()
+        self.errors = []
+        self._stack = []
+
+    def handle_starttag(self, tag, attrs):
+        cls = set(dict(attrs).get("class", "").split())
+        if tag == "p" and cls & {"deck", "byline", "sig"}:
+            for c in sorted(cls & {"deck", "byline", "sig"}):
+                self.counts[f"p.{c}"] += 1
+        elif tag == "div" and "abstract" in cls:
+            self.counts["div.abstract"] += 1
+        elif tag == "div" and "eq" in cls:
+            self.counts["div.eqfallback" if "eqfallback" in cls else "div.eq"] += 1
+        elif tag == "code" and self._stack and self._stack[-1] == "pre":
+            pass
+        elif tag != "div":
+            self.counts[tag] += 1
+        if tag not in self.VOID:
+            self._stack.append(tag)
+
+    def handle_endtag(self, tag):
+        if tag in self.VOID:
+            return
+        if not self._stack or self._stack[-1] != tag:
+            self.errors.append(f"unexpected </{tag}> with open stack {self._stack!r}")
+            if tag in self._stack:
+                while self._stack and self._stack[-1] != tag:
+                    self._stack.pop()
+                if self._stack:
+                    self._stack.pop()
+        else:
+            self._stack.pop()
+
+
+def _page_structure(page_html):
+    parser = _StructureParser()
+    parser.feed(_wrap_fragment(page_html))
+    parser.close()
+    if parser._stack:
+        parser.errors.append(f"unclosed tags {parser._stack!r}")
+    return parser.counts, parser.errors
+
+
+def _extract_source_words(md_text, equations):
+    lines = md_text.splitlines()
+    i = after_front_matter(lines)
+    kept = []
+    n = len(lines)
+    while i < n:
+        st = lines[i].strip()
+        mf = re.match(r"^(`{3,}(?=[^`]*$)|~{3,})\s*([\w+.\-]*)", st)
+        if mf:
+            fence, lang = mf.group(1), mf.group(2)
+            closing = re.compile(re.escape(fence[0]) + "{%d,}$" % len(fence))
+            i += 1
+            buf = []
+            while i < n and not closing.match(lines[i].strip()):
+                buf.append(lines[i])
+                i += 1
+            i += 1
+            if lang == "math":
+                tex = re.sub(r"\s+", " ", " ".join(buf).strip())
+                if tex not in equations:
+                    kept.append(tex)
+            else:
+                kept.extend(buf)
+            continue
+        if st.startswith("$$"):
+            parts, seg, k, rest = [], st[2:], i, None
+            while rest is None:
+                if mc := re.match(r"((?:\\.|[^\\])*?)\$\$", seg):
+                    parts.append(mc.group(1))
+                    rest = seg[mc.end():].strip()
+                    break
+                parts.append(seg)
+                k += 1
+                if k == n:
+                    break
+                seg = lines[k].strip()
+            tex = re.sub(r"\s+", " ", " ".join(parts)).strip()
+            if tex not in equations:
+                kept.append(tex)
+            if rest:
+                kept.append(rest)
+            i = k + 1
+            continue
+        if re.match(r"^\|[\s:|-]+\|?$", st) or re.fullmatch(r"-{3,}|\*{3,}|_{3,}", st):
+            i += 1
+            continue
+        line = re.sub(r"^#{1,4}\s+", "", st)
+        line = re.sub(r"^>+\s*", "", line)
+        line = re.sub(r"^([-*+]|\d+\.)\s+", "", line)
+        line = re.sub(r"\[([^\]]+)\]\(((?:[^()\s]|\([^()\s]*\))+)\)", r"\1", line)
+        line = re.sub(r"</?(?:i|b|em|strong|sub|sup|br\s*/?)>", " ", line)
+        kept.append(line)
+        i += 1
+    return re.findall(r"[A-Za-z0-9_]+", "\n".join(kept))
+
+
+TRACKED_STRUCTURE_KEYS = (
+    "h1", "h2", "h3", "h4", "p.deck", "p.byline", "p.sig",
+    "div.abstract", "div.eq", "div.eqfallback",
+    "pre", "li", "blockquote", "table", "hr",
+    "strong", "em", "code", "a",
+)
+
+
+def _generate_random_essay(rng, doc_id):
+    expected_words = []
+    expected_counts = Counter()
+    blocks = []
+    counter = [0]
+    has_body = False
+    has_deck = False
+
+    def tok(prefix="w"):
+        counter[0] += 1
+        word = f"{prefix}{doc_id}x{counter[0]}"
+        expected_words.append(word)
+        return word
+
+    def inline_piece():
+        kind = rng.choice([
+            "plain", "bold", "italic", "italic_sub", "italic_greek",
+            "italic_under", "code", "link", "html_ok", "html_esc", "arith",
+        ])
+        w1 = tok()
+        if kind == "plain":
+            return w1
+        if kind == "bold":
+            expected_counts["strong"] += 1
+            return f"**{w1} {tok()}**"
+        if kind == "italic":
+            expected_counts["em"] += 1
+            return f"*{w1}*"
+        if kind == "italic_sub":
+            expected_counts["em"] += 1
+            return f"*{w1}*" + rng.choice(["₀", "₁", "₂", "²"])
+        if kind == "italic_greek":
+            expected_counts["em"] += 1
+            return f"*{w1}*" + rng.choice(["λ", "α", "π"])
+        if kind == "italic_under":
+            expected_counts["em"] += 1
+            return f"*{w1}*_B"
+        if kind == "code":
+            expected_counts["code"] += 1
+            return f"`{w1} * {tok()}`"
+        if kind == "link":
+            expected_counts["a"] += 1
+            url = rng.choice([
+                f"https://example.com/p_{doc_id}",
+                "https://example.com/Foo_(bar)",
+                "https://example.com/*star*/x",
+            ])
+            return f"[{w1} {tok()}]({url})"
+        if kind == "html_ok":
+            return f"<i>{w1}</i><sub>{tok()}</sub>"
+        if kind == "html_esc":
+            return f"<{w1}> {tok()}"
+        return f"{w1} * {tok()} * {tok()}"
+
+    lead_kind = rng.random()
+    has_leading_rule = False
+    if lead_kind < 0.25:
+        close = rng.choice(["---", "..."])
+        blocks.append(f"---\ntitle: frontmatter{doc_id}\n{close}")
+    elif lead_kind < 0.35:
+        has_leading_rule = True
+        blocks.append("---")
+
+    has_title = rng.random() < 0.60
+    if has_title:
+        expected_counts["h1"] += 1
+        blocks.append(f"# {tok('title')} {inline_piece()}")
+    if rng.random() < 0.35:
+        has_deck = True
+        expected_counts["p.deck"] += 1
+        blocks.append(f"### {tok('deck')} {tok()}")
+    if has_title and not has_leading_rule and rng.random() < 0.35:
+        expected_counts["p.byline"] += 1
+        blocks.append(f"**{tok('auth')}** · {tok('date')}")
+    if rng.random() < 0.25:
+        has_body = True
+        expected_counts["div.abstract"] += 1
+        expected_counts["strong"] += 1
+        blocks.append(f"**Abstract.** {tok()} {inline_piece()}")
+
+    for _ in range(rng.randint(2, 6)):
+        btype = rng.choice([
+            "para", "heading", "ul", "ul_sub", "ol", "ol_nested",
+            "blockquote", "fence", "fence_info", "table", "hr",
+            "math_known", "math_unknown", "tricky_para",
+        ])
+        if btype == "para":
+            lines = [" ".join(inline_piece() for _ in range(rng.randint(1, 3)))
+                     for _ in range(rng.randint(1, 2))]
+            blocks.append("\n".join(lines))
+            has_body = True
+        elif btype == "tricky_para":
+            choice = rng.choice([
+                "triple_tick_start", "wrapped_year", "wrapped_abbrev_one",
+                "pipe_no_sep", "hash5", "dollar_inline",
+            ])
+            if choice == "triple_tick_start":
+                expected_counts["code"] += 1
+                blocks.append(f"```{tok()}``` {tok()} {tok()}")
+            elif choice == "wrapped_year":
+                yr = str(rng.randint(1900, 2099))
+                expected_words.append(yr)
+                blocks.append(f"{tok()} {tok()}\n{yr}. {tok()} {tok()}")
+            elif choice == "wrapped_abbrev_one":
+                expected_words.append("1")
+                blocks.append(f"See Fig.\n1. {tok()} {tok()}")
+            elif choice == "pipe_no_sep":
+                blocks.append(f"| {tok()} | {tok()} |")
+            elif choice == "hash5":
+                blocks.append(f"##### {tok()} {tok()}")
+            else:
+                blocks.append(f"{tok()} costs $5 and {tok()} costs $10.")
+            has_body = True
+        elif btype == "heading":
+            lvl = rng.choice(["##", "###", "####"])
+            if lvl == "###" and not has_deck and not has_body:
+                has_deck = True
+                expected_counts["p.deck"] += 1
+            else:
+                expected_counts[f"h{len(lvl)}"] += 1
+                has_body = True
+            blocks.append(f"{lvl} {inline_piece()} {tok()}")
+        elif btype == "ul":
+            items = []
+            for _ in range(rng.randint(1, 3)):
+                mark = rng.choice(["-", "*", "+"])
+                line = f"{mark} {inline_piece()}"
+                expected_counts["li"] += 1
+                if rng.random() < 0.45:
+                    if rng.random() < 0.5:
+                        yr = str(rng.randint(1900, 2099))
+                        expected_words.append(yr)
+                        line += f"\n   {yr}. {tok()}"
+                    else:
+                        line += f"\n   {tok()} {tok()}"
+                items.append(line)
+            blocks.append("\n".join(items))
+            has_body = True
+        elif btype == "ul_sub":
+            lines = [f"- {inline_piece()}"]
+            expected_counts["li"] += 1
+            if rng.random() < 0.5:
+                for _ in range(rng.randint(1, 3)):
+                    sub = f"  - {inline_piece()}"
+                    expected_counts["li"] += 1
+                    if rng.random() < 0.35:
+                        yr = str(rng.randint(1900, 2099))
+                        expected_words.append(yr)
+                        sub += f"\n    {yr}. {tok()}"
+                    lines.append(sub)
+            else:
+                lines.extend([f"  1. {tok()}", f"  2. {tok()}"])
+                expected_counts["li"] += 2
+            lines.append(f"- {tok()}")
+            expected_counts["li"] += 1
+            blocks.append("\n".join(lines))
+            has_body = True
+        elif btype == "ol":
+            start = rng.choice([1, 1, 7, 12])
+            items = []
+            for j in range(rng.randint(1, 3)):
+                line = f"{start + j}. {inline_piece()}"
+                expected_counts["li"] += 1
+                if rng.random() < 0.45:
+                    r = rng.random()
+                    if r < 0.35:
+                        yr = str(rng.randint(1900, 2099))
+                        expected_words.append(yr)
+                        pad = rng.choice(["  ", "   "])
+                        line += f"\n{pad}{yr}. {tok()}"
+                    elif r < 0.65:
+                        expected_words.append("1")
+                        line += f" Fig.\n   1. {tok()}"
+                    else:
+                        line += f"\n   {tok()} {tok()}"
+                items.append(line)
+            blocks.append("\n".join(items))
+            has_body = True
+        elif btype == "ol_nested":
+            lines = [f"1. {tok()}"]
+            expected_counts["li"] += 1
+            if rng.random() < 0.5:
+                lines.extend([f"   - {tok()}", f"   - {tok()}"])
+            else:
+                lines.extend([f"   1. {tok()}", f"   2. {tok()}"])
+            expected_counts["li"] += 2
+            lines.append(f"2. {tok()}")
+            expected_counts["li"] += 1
+            blocks.append("\n".join(lines))
+            has_body = True
+        elif btype == "blockquote":
+            blocks.append("\n".join(f"> {inline_piece()}" for _ in range(rng.randint(1, 3))))
+            expected_counts["blockquote"] += 1
+            has_body = True
+        elif btype == "fence":
+            tick = rng.choice(["```", "````", "~~~"])
+            lang = rng.choice(["", "python", "sh", "c++"])
+            inner = [f"{tok()} = {tok()}"]
+            if tick == "````":
+                inner += ["```", tok(), "```"]
+            blocks.append(f"{tick}{lang}\n" + "\n".join(inner) + f"\n{tick}")
+            expected_counts["pre"] += 1
+            has_body = True
+        elif btype == "fence_info":
+            opener, closer = rng.choice([
+                ('```python title="a.py"', "```"),
+                ("```{.python}", "```"),
+                ("~~~python title=x", "~~~"),
+                ("~~~foo~~~", "~~~"),
+            ])
+            blocks.append(f"{opener}\n{tok()} = {tok()}\n{closer}")
+            expected_counts["pre"] += 1
+            has_body = True
+        elif btype == "table":
+            h1, h2 = tok(), tok()
+            if rng.random() < 0.5:
+                c1 = f"`{tok()} | {tok()}`"
+                expected_counts["code"] += 1
+            else:
+                c1 = f"{tok()} \\| {tok()}"
+            c2 = tok()
+            blocks.append(f"| {h1} | {h2} |\n| :--- | ---: |\n| {c1} | {c2} |")
+            expected_counts["table"] += 1
+            has_body = True
+        elif btype == "hr":
+            blocks.append(rng.choice(["---", "***", "___"]))
+            if has_body:
+                expected_counts["hr"] += 1
+        elif btype == "math_known":
+            k = rng.choice(list(EQUATIONS.keys()))
+            blocks.append(f"$${k}$$ {tok()} {tok()}" if rng.random() < 0.4 else f"$${k}$$")
+            expected_counts["div.eq"] += 1
+            has_body = True
+        else:
+            w = tok("eq")
+            kind = rng.choice(["inline_tail", "multiline", "fence", "esc_dollar"])
+            if kind == "inline_tail":
+                blocks.append(f"$${w} + 1$$ {tok()}")
+            elif kind == "multiline":
+                blocks.append(f"$$\n{w} = 2\n$$")
+            elif kind == "esc_dollar":
+                blocks.append(f"$${w}\\$$$")
+            else:
+                blocks.append(f"```math\n{w} = 3\n```")
+            expected_counts["div.eqfallback"] += 1
+            has_body = True
+
+    if has_body and rng.random() < 0.30:
+        if blocks and blocks[-1].startswith(">"):
+            blocks.append("---")
+            expected_counts["hr"] += 1
+        blocks.append(f"*— {tok('sig')}*")
+        expected_counts["p.sig"] += 1
+    return "\n\n".join(blocks) + "\n", expected_words, expected_counts
+
+
+class WordAndStructurePreservation(unittest.TestCase):
+    """No source word or block/inline structure may silently vanish or melt."""
+
+    def test_example_md_preserves_every_word_and_structure(self):
+        src = (Path(__file__).resolve().parent / "example.md").read_text(encoding="utf-8")
+        expected = _extract_source_words(src, EQUATIONS)
+        with redirect_stderr(io.StringIO()):
+            page = build(src, "example.md")
+        visible = _visible_page_text(page)
+        missing = [w for w in expected if w not in visible]
+        self.assertEqual(missing, [], f"words missing from rendered example.md: {missing}")
+
+        counts, errors = _page_structure(page)
+        self.assertEqual(errors, [], f"HTML nesting errors in example.md: {errors}")
+        expected_structure = {
+            "h1": 1, "h2": 5, "p": 6, "p.deck": 1, "p.byline": 1, "p.sig": 1,
+            "div.abstract": 1, "div.eq": 1, "div.eqfallback": 1,
+            "pre": 1, "ul": 1, "ol": 1, "li": 4, "blockquote": 1,
+            "table": 1, "tr": 4, "th": 4, "td": 12, "hr": 1,
+            "strong": 2, "em": 2, "code": 3, "a": 1, "sub": 2, "sup": 3,
+        }
+        for key, want in expected_structure.items():
+            self.assertEqual(counts[key], want, f"example.md {key}: got {counts[key]}, want {want}")
+
+    def test_two_thousand_random_documents_preserve_words_and_structure(self):
+        rng = random.Random(20261225)
+        for doc_id in range(2000):
+            src, expected_words, expected_counts = _generate_random_essay(rng, doc_id)
+            with redirect_stderr(io.StringIO()):
+                page = build(src, f"doc{doc_id}.md")
+            visible = _visible_page_text(page)
+            missing = [w for w in expected_words if w not in visible]
+            self.assertEqual(missing, [], f"doc #{doc_id} lost words {missing[:5]}:\n{src}")
+            actual_counts, errors = _page_structure(page)
+            self.assertEqual(errors, [], f"doc #{doc_id} HTML nesting errors {errors}:\n{src}")
+            diffs = {
+                k: (actual_counts[k], expected_counts[k])
+                for k in TRACKED_STRUCTURE_KEYS
+                if actual_counts[k] != expected_counts[k]
+            }
+            self.assertEqual(diffs, {}, f"doc #{doc_id} structural mismatch (got, want) {diffs}:\n{src}")
 
 
 if __name__ == "__main__":
