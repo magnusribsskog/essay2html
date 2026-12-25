@@ -340,10 +340,12 @@ STARTS_BLOCK = re.compile(r"#{1,4}\s|(?:-{3,}|\*{3,}|_{3,})$|>|\||`{3,}[^`]*$|~{
 
 
 def after_front_matter(lines: list[str]) -> int:
-    if lines and lines[0].strip() == "---":
-        for i in range(1, len(lines)):
-            if lines[i].strip() in ("---", "..."):
-                return i + 1
+    if len(lines) >= 2 and lines[0].strip() == "---":
+        first = lines[1].strip()
+        if first in ("---", "...") or re.match(r"^[A-Za-z0-9_.-]+\s*:", first):
+            for i in range(1, len(lines)):
+                if lines[i].strip() in ("---", "..."):
+                    return i + 1
     return 0
 
 
@@ -514,18 +516,35 @@ def _render(md: str, equations: dict | None) -> tuple[str, str, str, str]:
         item = re.compile(r"^([-*+]|\d+\.)\s+(.*)$")
         m = item.match(st)
         if m:
-            flush_para(para)
             ordered = m.group(1)[0].isdigit()
+            wide0 = lines[i].expandtabs(4)
+            base_left = len(wide0) - len(wide0.lstrip())
+            # A wrapped paragraph line starting with a year or date is prose,
+            # not a list, unless it genuinely starts a numbered list here.
+            if para and ordered:
+                num = int("".join(str(int(d)) for d in m.group(1)[:-1]))
+                if num == 1:
+                    end = re.search(r"([.:;!?])[*_)\]\"'”’]*$", para[-1])
+                    starts = second_follows(lines, i, base_left) or bool(end and end.group(1) != ".")
+                else:
+                    starts = second_follows(lines, i, base_left, num + 1)
+                if not starts:
+                    para.append(st)
+                    i += 1
+                    continue
+            flush_para(para)
             items = []
-            inside = 0                               # the column where the current item's own text starts
+            item_left = base_left                    # the column where the current item's marker starts
             while i < n:
                 mm = item.match(lines[i].strip())
                 wide = lines[i].expandtabs(4)
                 left = len(wide) - len(wide.lstrip())
-                if mm and items and left >= inside and mm.group(1)[0].isdigit():
+                if mm and items and ordered and left < base_left:
+                    break  # dedented back to an outer numbered list
+                if mm and items and left >= item_left + 2 and mm.group(1)[0].isdigit():
                     end = re.search(r"([.:;!?])[*_)\]\"'”’]*$", items[-1])
-                    if mm.group(1) == "1." and end and (end.group(1) != "." or second_follows(lines, i, left)):
-                        break  # after a finished sentence it starts a list, which is set below this one
+                    if mm.group(1) == "1." and (second_follows(lines, i, left) or (end and end.group(1) != ".")):
+                        break  # starts a nested numbered list, set below this one
                     mm = None  # in the middle of one it is the item's own text: a date, a year
                 if not mm:
                     # an indented continuation line belongs to the item above
@@ -537,7 +556,7 @@ def _render(md: str, equations: dict | None) -> tuple[str, str, str, str]:
                 if mm.group(1)[0].isdigit() != ordered:
                     break  # a bulleted list starting where a numbered one ended
                 items.append(mm.group(2))
-                inside = left + len(mm.group(1)) + 1
+                item_left = left
                 i += 1
             tag = "ol" if ordered else "ul"
             start_attr = ""
@@ -574,8 +593,8 @@ def _render(md: str, equations: dict | None) -> tuple[str, str, str, str]:
     return title, deck, body, title_id
 
 
-def second_follows(lines: list[str], i: int, left: int) -> bool:
-    """Whether the "1." on line i has a "2." below it, as far in. "Effective Jan." ends in a full stop too,
+def second_follows(lines: list[str], i: int, left: int, want: int = 2) -> bool:
+    """Whether the numbered line i has `want.` below it, as far in. "Effective Jan." ends in a full stop too,
     and the 1 after it is a date."""
     for line in lines[i + 1:]:
         if not line.strip():
@@ -583,7 +602,8 @@ def second_follows(lines: list[str], i: int, left: int) -> bool:
         wide = line.expandtabs(4)
         at = len(wide) - len(wide.lstrip())
         if at <= left:
-            return at == left and re.match(r"2\.\s", line.strip()) is not None
+            m = re.match(r"(\d+)\.\s", line.strip())
+            return at == left and m is not None and int("".join(str(int(d)) for d in m.group(1))) == want
     return False
 
 
