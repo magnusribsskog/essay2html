@@ -1105,6 +1105,29 @@ class AStrangersFindings(unittest.TestCase):
                 self.assertEqual((d / args[0]).read_bytes(), b"# Mine\n\nText.\n")
                 self.assertIn(b"would overwrite", r.stderr)
 
+    def test_the_equations_are_never_overwritten_either(self):
+        import os
+        import tempfile
+        eq, src = b'{"a": "<i>a</i>"}', b"# Mine\n\nText.\n"
+        tool = str(Path(__file__).with_name("essay2html.py").resolve())
+        for link in (None, os.link, os.symlink):
+            with self.subTest(link), tempfile.TemporaryDirectory() as d:
+                d = Path(d)
+                (d / "e.json").write_bytes(eq)
+                (d / "s.md").write_bytes(src)
+                name = "e.json"
+                if link:
+                    name = "out.html"
+                    try:
+                        link(d / "e.json", d / name)
+                    except OSError:
+                        continue                     # not on this file system
+                r = subprocess.run([sys.executable, tool, "s.md", "--equations", "e.json", "-o", name], cwd=d, capture_output=True)
+                self.assertEqual((d / "e.json").read_bytes(), eq)
+                self.assertEqual((d / "s.md").read_bytes(), src)
+                self.assertEqual(r.returncode, 1)
+                self.assertIn(b"would overwrite", r.stderr)
+
     def test_errors_are_a_sentence_and_not_a_traceback(self):
         ok = b"# T\n\nText.\n"
         for args, files in ((["s.md"], {"s.md": b"caf\xe9\n"}), (["s.md", "--equations", "none.json"], {"s.md": ok}), (["s.md", "--equations", "e.json"], {"s.md": ok, "e.json": b"{"}),

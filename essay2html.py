@@ -748,8 +748,9 @@ def main():
 
     to_stdout = str(a.out) == "-"
     out = a.out or a.src.with_suffix(".html")
-    if not to_stdout and out.exists() and a.src.exists() and out.samefile(a.src):
-        stop(f"{out} is the source, and this would overwrite it. Name another with -o")
+    for mine, what in ((a.src, "the source"), (a.equations, "the equations file")):
+        if mine and not to_stdout and out.exists() and mine.exists() and out.samefile(mine):
+            stop(f"{out} is {what}, and this would overwrite it. Name another with -o")
 
     eqs = dict(EQUATIONS)
     if a.equations:
