@@ -1085,5 +1085,80 @@ class InlineAndEnds(unittest.TestCase):
             self.assertNotIn('<p class="sig">— Plato</p>', out)
 
 
+class AStrangersFindings(unittest.TestCase):
+    """Found 2026-12-30 by a reader who had only the README."""
+
+    def run_cli(self, *args, files=None, encoding=None):
+        import tempfile
+        d = Path(self.enterContext(tempfile.TemporaryDirectory())) if hasattr(self, "enterContext") else Path(tempfile.mkdtemp())
+        for name, data in (files or {}).items():
+            (d / name).write_bytes(data)
+        env = dict(__import__("os").environ, **({"PYTHONIOENCODING": encoding} if encoding else {}))
+        r = subprocess.run([sys.executable, str(Path(__file__).with_name("essay2html.py").resolve()), *args], cwd=d, capture_output=True, env=env)
+        return d, r
+
+    def test_the_source_is_never_overwritten(self):
+        for args in (["s.html"], ["s.md", "-o", "s.md"], ["s.md", "-o", "./s.md"]):
+            with self.subTest(args):
+                d, r = self.run_cli(*args, files={args[0]: b"# Mine\n\nText.\n"})
+                self.assertEqual(r.returncode, 1)
+                self.assertEqual((d / args[0]).read_bytes(), b"# Mine\n\nText.\n")
+                self.assertIn(b"would overwrite", r.stderr)
+
+    def test_errors_are_a_sentence_and_not_a_traceback(self):
+        ok = b"# T\n\nText.\n"
+        for args, files in ((["s.md"], {"s.md": b"caf\xe9\n"}), (["s.md", "--equations", "none.json"], {"s.md": ok}), (["s.md", "--equations", "e.json"], {"s.md": ok, "e.json": b"{"}),
+                            (["s.md", "--equations", "e.json"], {"s.md": ok, "e.json": b"[1]"}), (["s.md", "-o", "no/such/x.html"], {"s.md": ok})):
+            with self.subTest(args):
+                _, r = self.run_cli(*args, files=files)
+                self.assertEqual(r.returncode, 1)
+                self.assertNotIn(b"Traceback", r.stderr)
+                self.assertTrue(r.stderr.startswith(b"essay2html: "), r.stderr)
+
+    def test_stdout_is_utf8_on_any_console(self):
+        _, r = self.run_cli("s.md", "-o", "-", files={"s.md": "# Blåbær → ∅\n".encode()}, encoding="cp1252")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("Blåbær → ∅", r.stdout.decode("utf-8"))
+
+    def test_a_byte_order_mark_is_not_text(self):
+        d, r = self.run_cli("s.md", files={"s.md": b"\xef\xbb\xbf---\ndate: 2026\n---\n# Title\n\nText.\n"})
+        page = (d / "s.html").read_text(encoding="utf-8")
+        self.assertIn("<title>Title", page)
+        self.assertNotIn("date: 2026", page)
+
+    def test_the_page_says_its_language(self):
+        self.assertIn('<html lang="en">', build("# T\n"))
+        self.assertIn('<html lang="nb">', build("# T\n", lang="nb"))
+        d, r = self.run_cli("s.md", "--lang", "nb", files={"s.md": b"# T\n"})
+        self.assertIn('<html lang="nb">', (d / "s.html").read_text(encoding="utf-8"))
+
+    def test_an_opening_rule_followed_by_prose_loses_nothing(self):
+        out = body("---\nNote: this essay is long.\n\nIt has a first part.\n\n---\n\nAnd a second.\n")
+        for words in ("this essay is long", "a first part", "a second"):
+            self.assertIn(words, out)
+        self.assertNotIn("draft", body("---\ntitle: X\ntags:\n  - a\n- b\n# note\nstate: draft\n---\nText.\n"))
+
+    def test_code_in_a_list_item_keeps_its_lines(self):
+        out = body("- First do this:\n  ```sh\n  one <a>\n    two\n  ```\n  and then rest.\n- Second\n")
+        self.assertIn('<pre><code class="language-sh">one &lt;a&gt;\n  two</code></pre>', out)
+        self.assertEqual((out.count("<ul>"), out.count("<li>")), (1, 2))
+        self.assertIn("and then rest.", out)
+        self.assertIn("one", body("1. Never closed:\n   ```\n   one\n"))
+
+    def test_an_equation_in_the_middle_of_a_line_is_told(self):
+        for src in ("So $$a+b$$ it is.\n", "- so $$a+b$$ it is\n", "> so $$a+b$$ it is\n"):
+            with self.subTest(src):
+                err = io.StringIO()
+                with redirect_stderr(err):
+                    out = body(src)
+                self.assertIn("a+b", out)
+                self.assertIn("a line of its own", err.getvalue())
+        for src in ("It cost $$ and `$$a$$` more.\n", "```\nx $$a$$ y\n```\n"):
+            err = io.StringIO()
+            with redirect_stderr(err):
+                body(src)
+            self.assertEqual(err.getvalue(), "")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

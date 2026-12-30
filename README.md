@@ -33,7 +33,7 @@ A page designed for reading long prose, not for looking like a webpage:
 ## Markdown supported
 
 Headings (`#`–`####`), paragraphs, `**bold**`, `*italic*`, `` `code` ``,
-[links](#), bulleted and numbered lists with indented continuations,
+`[links](https://example.com)`, bulleted and numbered lists with indented continuations,
 blockquotes, fenced code blocks with a language class, pipe tables with
 alignment, horizontal rules, and YAML front matter (skipped).
 
@@ -42,9 +42,11 @@ A small allowlist of inline HTML passes through — `<i> <b> <em> <strong> <sub>
 cannot be written in Markdown, and GitHub renders those tags too, so the source
 stays correct in both places. Everything else that looks like a tag is escaped.
 
-Not supported, deliberately: nested lists, reference links, footnotes, images,
-headings below `####`, `_underscore_` emphasis, `<https://…>` links, and inline
-HTML beyond the allowlist. This renders essays. If you need a full
+Not supported, deliberately: nested lists, lists inside quotations, reference
+links, link titles, footnotes, images, headings below `####` or underlined with
+`===`, `_underscore_` emphasis, `<https://…>` links, backslash escapes, HTML
+entities and comments, hard line breaks (write `<br>`), and inline HTML beyond the
+allowlist. This renders essays. If you need a full
 CommonMark implementation, use one.
 
 ## Maths
@@ -59,7 +61,8 @@ hundreds of kilobytes or more, a network request or a vendored bundle, and
 often a layout shift after first paint. An essay usually has five equations, and typing five
 equations by hand costs less than all of that. An unknown equation falls back to
 monospace LaTeX and prints a warning to stderr, so it never ships ugly and
-silent.
+silent. So does one in the middle of a sentence, which stays as you wrote it:
+display maths needs a line of its own.
 
 Add your own without touching the source:
 
@@ -81,6 +84,7 @@ If your essay has more maths than prose, this is the wrong tool.
 | --- | --- |
 | `-o`, `--out` | output path; `-` for stdout (default: source with `.html`) |
 | `--equations` | JSON file of LaTeX → HTML, added to the built-in table |
+| `--lang` | the essay's language for browsers and screen readers, e.g. `nb` (default: `en`) |
 | `--footer` | footer HTML; `{src}` interpolates the source filename |
 | `--no-footer` | omit the footer |
 
