@@ -370,7 +370,8 @@ def after_front_matter(lines: list[str]) -> int:
                     # Between two --- there may stand keys, lists, comments and what is indented
                     # below them. A sentence there means that both were rules, and nothing may vanish.
                     return 0 if sentence and lines[i].strip() == "---" else i + 1
-                if lines[i].strip() and not re.match(r"[A-Za-z0-9_.-]+\s*:(\s|$)|-\s|#|\s", lines[i]):
+                if lines[i].strip() and not re.match(
+                        r"""(?:[A-Za-z0-9_.-]+|"[^"]*"|'[^']*')\s*:(\s|$)|-\s|#|\s""", lines[i]):
                     sentence = True
     return 0
 
@@ -397,7 +398,7 @@ def render(md: str, equations: dict | None = None) -> tuple[str, str, str]:
 
 def _render(md: str, equations: dict | None) -> tuple[str, str, str, str]:
     eqs = EQUATIONS if equations is None else {re.sub(r"\s+", " ", k).strip(): v for k, v in equations.items()}
-    lines = md.split("\n")
+    lines = md.replace("\x00", "").split("\n")      # the placeholders for code are written with it
     out: list[str] = []
     title = deck = title_id = ""
     used_ids: dict[str, int] = {}
@@ -406,7 +407,7 @@ def _render(md: str, equations: dict | None) -> tuple[str, str, str, str]:
 
     def prose(text):
         """Inline Markdown. An equation in the middle of a line stays as it is written, and that is told."""
-        for m in re.finditer(r"\$\$(?=\S)((?:\\.|[^\\$])+?)\$\$", re.sub(r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)", "", text)):
+        for m in re.finditer(r"\$\$(?=\s*[^\s$])((?:\\.|[^\\$])+?)\$\$", re.sub(r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)", "", text)):
             unknown_eq.append(f"{m.group(1).strip()[:60]} (display maths needs a line of its own)")
         return inline(esc(text))
 
@@ -710,7 +711,7 @@ def build(md: str, src_name: str = "input.md", equations: dict | None = None,
     foot = DEFAULT_FOOTER if footer is None else footer
 
     return f"""<!doctype html>
-<html lang="{esc(lang)}"><head>
+<html lang="{html.escape(lang, quote=True)}"><head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light dark">

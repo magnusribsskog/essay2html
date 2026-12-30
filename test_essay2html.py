@@ -1168,6 +1168,31 @@ class AStrangersFindings(unittest.TestCase):
         self.assertIn("and then rest.", out)
         self.assertIn("one", body("1. Never closed:\n   ```\n   one\n"))
 
+    def test_a_quoted_key_in_front_matter_is_not_a_sentence(self):
+        for key in ('"author"', "'author'"):
+            page = build(f"---\ntitle: X\n{key}: Ada\n---\n\nText.\n")
+            self.assertNotIn("Ada", page)
+            self.assertIn("<p>Text.</p>", page)
+
+    def test_a_quoted_sentence_between_two_rules_stays(self):
+        self.assertIn("Go home", build('---\nnote: this\n"Go home," she said: now.\n---\n\nText.\n'))
+
+    def test_a_spaced_equation_in_a_line_is_told_too(self):
+        told = io.StringIO()
+        with redirect_stderr(told):
+            page = build("So $$ a+b $$ it is.\n")
+        self.assertIn("a+b (display maths needs a line of its own)", told.getvalue())
+        self.assertIn("$$ a+b $$", page)
+
+    def test_the_language_cannot_leave_its_attribute(self):
+        self.assertNotIn('onload="', build("Text.\n", lang='en" onload="alert(1)'))
+        self.assertIn('<html lang="nb">', build("Text.\n", lang="nb"))
+
+    def test_a_null_character_in_the_source_is_dropped(self):
+        for source in ("- \x00b0\x00\n", "- \x000\x00\n", "a \x000\x00 b\n", "- item\n\n  ```\n  \x000\x00\n  ```\n"):
+            with self.subTest(source=source):
+                self.assertNotIn("\x00", build(source))
+
     def test_an_equation_in_the_middle_of_a_line_is_told(self):
         for src in ("So $$a+b$$ it is.\n", "- so $$a+b$$ it is\n", "> so $$a+b$$ it is\n"):
             with self.subTest(src):
