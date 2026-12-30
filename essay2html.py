@@ -357,13 +357,21 @@ def alignments(sep: str) -> list[str]:
 STARTS_BLOCK = re.compile(r"#{1,4}\s|(?:-{3,}|\*{3,}|_{3,})$|>|\||`{3,}[^`]*$|~{3,}|\$\$|(?:[-*+]|\d+\.)\s")
 
 
+FENCE = re.compile(r"^(`{3,}(?=[^`]*$)|~{3,})\s*([\w+.\-]*)")   # ```code``` in a sentence opens nothing
+
+
 def after_front_matter(lines: list[str]) -> int:
     if len(lines) >= 2 and lines[0].strip() == "---":
         first = lines[1].strip()
         if first in ("---", "...") or re.match(r"^[A-Za-z0-9_.-]+\s*:", first):
+            sentence = False
             for i in range(1, len(lines)):
                 if lines[i].strip() in ("---", "..."):
-                    return i + 1
+                    # Between two --- there may stand keys, lists, comments and what is indented
+                    # below them. A sentence there means that both were rules, and nothing may vanish.
+                    return 0 if sentence and lines[i].strip() == "---" else i + 1
+                if lines[i].strip() and not re.match(r"[A-Za-z0-9_.-]+\s*:(\s|$)|-\s|#|\s", lines[i]):
+                    sentence = True
     return 0
 
 
@@ -396,9 +404,15 @@ def _render(md: str, equations: dict | None) -> tuple[str, str, str, str]:
     i, n = after_front_matter(lines), len(lines)
     unknown_eq: list[str] = []
 
+    def prose(text):
+        """Inline Markdown. An equation in the middle of a line stays as it is written, and that is told."""
+        for m in re.finditer(r"\$\$(?=\S)((?:\\.|[^\\$])+?)\$\$", re.sub(r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)", "", text)):
+            unknown_eq.append(f"{m.group(1).strip()[:60]} (display maths needs a line of its own)")
+        return inline(esc(text))
+
     def flush_para(buf):
         if buf:
-            out.append("<p>" + inline(esc(" ".join(buf).strip())) + "</p>")
+            out.append("<p>" + prose(" ".join(buf).strip()) + "</p>")
             buf.clear()
 
     para: list[str] = []
@@ -407,7 +421,7 @@ def _render(md: str, equations: dict | None) -> tuple[str, str, str, str]:
         st = lines[i].strip()
 
         # fenced code
-        m = re.match(r"^(`{3,}(?=[^`]*$)|~{3,})\s*([\w+.\-]*)", st)   # ```code``` in a sentence opens nothing
+        m = FENCE.match(st)
         if m:
             flush_para(para)
             fence, lang = m.group(1), m.group(2)
@@ -506,10 +520,10 @@ def _render(md: str, equations: dict | None) -> tuple[str, str, str, str]:
                 return f' style="text-align:{a}"' if a else ""
 
             t = ['<div class="tablewrap"><table><thead><tr>']
-            t += [f"<th{sty(c)}>{inline(esc(x))}</th>" for c, x in enumerate(head)]
+            t += [f"<th{sty(c)}>{prose(x)}</th>" for c, x in enumerate(head)]
             t.append("</tr></thead><tbody>")
             for r in rows:
-                t.append("<tr>" + "".join(f"<td{sty(c)}>{inline(esc(x))}</td>"
+                t.append("<tr>" + "".join(f"<td{sty(c)}>{prose(x)}</td>"
                                           for c, x in enumerate(r)) + "</tr>")
             t.append("</tbody></table></div>")
             out.append("".join(t))
@@ -526,7 +540,7 @@ def _render(md: str, equations: dict | None) -> tuple[str, str, str, str]:
                 elif paras[-1]:
                     paras.append([])
                 i += 1
-            out.append("<blockquote>" + "".join("<p>" + inline(esc(" ".join(p))) + "</p>" for p in paras if p)
+            out.append("<blockquote>" + "".join("<p>" + prose(" ".join(p)) + "</p>" for p in paras if p)
                        + "</blockquote>")
             continue
 
@@ -552,6 +566,7 @@ def _render(md: str, equations: dict | None) -> tuple[str, str, str, str]:
                     continue
             flush_para(para)
             items = []
+            blocks: list[str] = []                   # code inside an item, parked where no inline rule can reach it
             item_left = base_left                    # the column where the current item's marker starts
             while i < n:
                 mm = item.match(lines[i].strip())
@@ -566,6 +581,18 @@ def _render(md: str, equations: dict | None) -> tuple[str, str, str, str]:
                     mm = None  # in the middle of one it is the item's own text: a date, a year
                 if not mm:
                     # an indented continuation line belongs to the item above
+                    if lines[i].startswith(("  ", "\t")) and items and (f := FENCE.match(lines[i].strip())):
+                        closing = re.compile(re.escape(f.group(1)[0]) + "{%d,}$" % len(f.group(1)))
+                        code, i = [], i + 1
+                        while i < n and not closing.match(lines[i].strip()):
+                            code.append(lines[i].expandtabs(4))
+                            i += 1
+                        i += 1
+                        code = [c[min(left, len(c) - len(c.lstrip())):] for c in code]
+                        cls = f' class="language-{f.group(2)}"' if f.group(2) else ""
+                        blocks.append(f"<pre><code{cls}>" + esc("\n".join(code)) + "</code></pre>")
+                        items[-1] += f"\x00b{len(blocks) - 1}\x00"
+                        continue
                     if lines[i].startswith(("  ", "\t")) and lines[i].strip() and items:
                         items[-1] += " " + lines[i].strip()
                         i += 1
@@ -576,6 +603,10 @@ def _render(md: str, equations: dict | None) -> tuple[str, str, str, str]:
                 items.append(mm.group(2))
                 item_left = left
                 i += 1
+            def item_html(text):
+                bits = re.split(r"\x00b(\d+)\x00", text)
+                return "".join(blocks[int(b)] if k % 2 else prose(b.strip()) for k, b in enumerate(bits))
+
             tag = "ol" if ordered else "ul"
             start_attr = ""
             if ordered:
@@ -583,7 +614,7 @@ def _render(md: str, equations: dict | None) -> tuple[str, str, str, str]:
                 start = "".join(str(int(d)) for d in digits).lstrip("0") or "0"
                 if start != "1":
                     start_attr = f' start="{start}"'
-            out.append(f"<{tag}{start_attr}>" + "".join(f"<li>{inline(esc(x))}</li>" for x in items) + f"</{tag}>")
+            out.append(f"<{tag}{start_attr}>" + "".join(f"<li>{item_html(x)}</li>" for x in items) + f"</{tag}>")
             continue
 
         if not st:
@@ -652,11 +683,11 @@ def second_follows(lines: list[str], i: int, left: int, want: int = 2) -> bool:
 
 
 def build(md: str, src_name: str = "input.md", equations: dict | None = None,
-          footer: str | None = None) -> str:
+          footer: str | None = None, lang: str = "en") -> str:
     """Markdown → a complete, standalone HTML document."""
     # A byline can open the essay or follow its title and optional subtitle.
     byline_html = ""
-    md = md.replace("\r\n", "\n")
+    md = md.removeprefix("\ufeff").replace("\r\n", "\n")
     lines = md.split("\n")
     i = after_front_matter(lines)
     for heading in ("#", "###"):
@@ -679,7 +710,7 @@ def build(md: str, src_name: str = "input.md", equations: dict | None = None,
     foot = DEFAULT_FOOTER if footer is None else footer
 
     return f"""<!doctype html>
-<html lang="en"><head>
+<html lang="{esc(lang)}"><head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light dark">
@@ -707,27 +738,48 @@ def main():
                     help="output path (default: alongside the source; - for stdout)")
     ap.add_argument("--equations", type=Path,
                     help="JSON object of LaTeX → HTML, added to the built-in table")
+    ap.add_argument("--lang", default="en", help="the essay's language, e.g. nb (default: en)")
     ap.add_argument("--footer", help="footer HTML; {src} is the source filename")
     ap.add_argument("--no-footer", action="store_true", help="omit the footer")
     a = ap.parse_args()
 
+    def stop(why):
+        ap.exit(1, f"essay2html: {why}\n")
+
+    to_stdout = str(a.out) == "-"
+    out = a.out or a.src.with_suffix(".html")
+    for mine, what in ((a.src, "the source"), (a.equations, "the equations file")):
+        if mine and not to_stdout and out.exists() and mine.exists() and out.samefile(mine):
+            stop(f"{out} is {what}, and this would overwrite it. Name another with -o")
+
     eqs = dict(EQUATIONS)
     if a.equations:
-        extra = json.loads(a.equations.read_text(encoding="utf-8"))
+        try:
+            extra = json.loads(a.equations.read_text(encoding="utf-8-sig"))
+        except OSError as err:
+            stop(f"cannot read {a.equations}: {err.strerror}")
+        except ValueError as err:
+            stop(f"{a.equations} is not JSON: {err}")
+        if not isinstance(extra, dict) or not all(isinstance(v, str) for v in extra.values()):
+            stop(f"{a.equations} must be a JSON object of LaTeX → HTML")
         eqs.update({re.sub(r"\s+", " ", k).strip(): v for k, v in extra.items()})
 
     footer = "" if a.no_footer else a.footer
     try:
         source = a.src.read_text(encoding="utf-8")
     except OSError as err:
-        ap.exit(1, f"essay2html: cannot read {a.src}: {err.strerror}\n")
-    page = build(source, a.src.name, eqs, footer)
+        stop(f"cannot read {a.src}: {err.strerror}")
+    except UnicodeDecodeError as err:
+        stop(f"{a.src} is not UTF-8 (byte {err.start}). Save it as UTF-8 first")
+    page = build(source, a.src.name, eqs, footer, a.lang)
 
-    if str(a.out) == "-":
-        sys.stdout.write(page)
+    if to_stdout:
+        sys.stdout.buffer.write(page.encode("utf-8"))
         return
-    out = a.out or a.src.with_suffix(".html")
-    out.write_text(page, encoding="utf-8")
+    try:
+        out.write_text(page, encoding="utf-8")
+    except OSError as err:
+        stop(f"cannot write {out}: {err.strerror}")
     print(f"wrote {out} ({len(page):,} bytes)")
 
 
