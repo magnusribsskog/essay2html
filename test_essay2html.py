@@ -1180,6 +1180,17 @@ class AStrangersFindings(unittest.TestCase):
                 self.assertIn(html.escape(line, quote=False), build(f"---\nnote: this\n{line}\n---\n\nText.\n"))
         self.assertIn("Go home", build('---\nnote: this\n"Go home," she said: now.\n---\n\nText.\n'))
 
+    def test_the_closing_line_says_what_was_left_out(self):
+        # Valid settings and a quoted sentence can be the same text. Nobody can tell which it is, so it is told.
+        cases = (('---\nnote: this\n"Stop": she shouted\n---\n\nText.\n', "left out lines 1-4, front matter"),
+                 ("\ufeff---\r\ntitle: X\r\n---\r\n\r\nText.\r\n", "left out lines 1-3, front matter"),
+                 ("---\n\nText.\n", None), ("Text.\n", None))
+        for source, told in cases:
+            with self.subTest(source):
+                _, r = self.run_cli("s.md", files={"s.md": source.encode("utf-8")})
+                self.assertEqual(r.returncode, 0)
+                (self.assertIn if told else self.assertNotIn)(told or "left out", r.stdout.decode("utf-8"))
+
     def test_a_spaced_equation_in_a_line_is_told_too(self):
         told = io.StringIO()
         with redirect_stderr(told):

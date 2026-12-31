@@ -781,7 +781,9 @@ def main():
         out.write_text(page, encoding="utf-8")
     except OSError as err:
         stop(f"cannot write {out}: {err.strerror}")
-    print(f"wrote {out} ({len(page):,} bytes)")
+    # Settings at the top are not prose, but a sentence can look like one: say what is not on the page.
+    skipped = after_front_matter(source.removeprefix("\ufeff").replace("\r\n", "\n").split("\n"))
+    print(f"wrote {out} ({len(page):,} bytes)" + (f"; left out lines 1-{skipped}, front matter" if skipped else ""))
 
 
 if __name__ == "__main__":
