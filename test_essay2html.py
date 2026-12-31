@@ -1175,6 +1175,9 @@ class AStrangersFindings(unittest.TestCase):
             self.assertIn("<p>Text.</p>", page)
 
     def test_a_quoted_sentence_between_two_rules_stays(self):
+        for line in ('"Stop": she shouted.', "'No': was it so?", '"Go home, all of you": he said'):
+            with self.subTest(line):
+                self.assertIn(html.escape(line, quote=False), build(f"---\nnote: this\n{line}\n---\n\nText.\n"))
         self.assertIn("Go home", build('---\nnote: this\n"Go home," she said: now.\n---\n\nText.\n'))
 
     def test_a_spaced_equation_in_a_line_is_told_too(self):

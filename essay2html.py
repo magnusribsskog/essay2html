@@ -371,7 +371,7 @@ def after_front_matter(lines: list[str]) -> int:
                     # below them. A sentence there means that both were rules, and nothing may vanish.
                     return 0 if sentence and lines[i].strip() == "---" else i + 1
                 if lines[i].strip() and not re.match(
-                        r"""(?:[A-Za-z0-9_.-]+|"[^"]*"|'[^']*')\s*:(\s|$)|-\s|#|\s""", lines[i]):
+                        r"""[A-Za-z0-9_.-]+\s*:(\s|$)|(["'])[A-Za-z0-9_.-]+\2\s*:(\s.*)?(?<![.!?])$|-\s|#|\s""", lines[i].rstrip()):
                     sentence = True
     return 0
 
