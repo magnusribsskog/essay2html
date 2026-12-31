@@ -1174,6 +1174,26 @@ class AStrangersFindings(unittest.TestCase):
             self.assertNotIn("Ada", page)
             self.assertIn("<p>Text.</p>", page)
 
+    def test_a_quoted_key_may_come_first(self):
+        for key in ('"author": Ada', "'author': Ada", '"author":'):
+            for lines in ([key, "title: X"], ["title: X", key], [key]):
+                for start, end in (("", "\n"), ("\ufeff", "\r\n")):
+                    source = start + end.join(["---", *lines, "---", "*By Kari*", "", "Text.", ""])
+                    with self.subTest(source=source):
+                        page = build(source)
+                        self.assertNotIn("Ada", page)
+                        self.assertNotIn(html.escape(key, quote=False), page)
+                        d, r = self.run_cli("s.md", files={"s.md": source.encode()})
+                        self.assertIn(f"left out lines 1-{len(lines) + 2}, front matter", r.stdout.decode())
+        for prose in ('"Stop": she shouted!', '"Stop," she said.', '"A long thing": it was.'):
+            with self.subTest(prose=prose):
+                self.assertIn("Stop" if "Stop" in prose else "A long thing", build(f"---\n{prose}\n---\n\nText.\n"))
+
+    def test_the_closing_line_counts_bytes(self):
+        d, r = self.run_cli("s.md", files={"s.md": "# Båt på blå sjø\n\nTekst med æøå.\n".encode()})
+        said = int(re.search(r"\(([\d,]+) bytes\)", r.stdout.decode()).group(1).replace(",", ""))
+        self.assertEqual(said, (d / "s.html").stat().st_size)
+
     def test_a_quoted_sentence_between_two_rules_stays(self):
         for line in ('"Stop": she shouted.', "'No': was it so?", '"Go home, all of you": he said'):
             with self.subTest(line):

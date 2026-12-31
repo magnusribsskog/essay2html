@@ -365,10 +365,14 @@ def source_lines(md: str) -> list[str]:
     return md.replace("\x00", "").removeprefix("\ufeff").replace("\r\n", "\n").split("\n")
 
 
+# A quoted key counts as one, unless the line ends like a sentence: "Stop": she shouted!
+QUOTED_KEY = r"""(["'])[A-Za-z0-9_.-]+\1\s*:(?:\s.*)?(?<![.!?])$"""
+
+
 def after_front_matter(lines: list[str]) -> int:
     if len(lines) >= 2 and lines[0].strip() == "---":
         first = lines[1].strip()
-        if first in ("---", "...") or re.match(r"^[A-Za-z0-9_.-]+\s*:", first):
+        if first in ("---", "...") or re.match(r"[A-Za-z0-9_.-]+\s*:|" + QUOTED_KEY, first):
             sentence = False
             for i in range(1, len(lines)):
                 if lines[i].strip() in ("---", "..."):
@@ -376,7 +380,7 @@ def after_front_matter(lines: list[str]) -> int:
                     # below them. A sentence there means that both were rules, and nothing may vanish.
                     return 0 if sentence and lines[i].strip() == "---" else i + 1
                 if lines[i].strip() and not re.match(
-                        r"""[A-Za-z0-9_.-]+\s*:(\s|$)|(["'])[A-Za-z0-9_.-]+\2\s*:(\s.*)?(?<![.!?])$|-\s|#|\s""", lines[i].rstrip()):
+                        QUOTED_KEY + r"|[A-Za-z0-9_.-]+\s*:(\s|$)|-\s|#|\s", lines[i].rstrip()):
                     sentence = True
     return 0
 
@@ -782,12 +786,12 @@ def main():
         sys.stdout.buffer.write(page.encode("utf-8"))
         return
     try:
-        out.write_text(page, encoding="utf-8")
+        written = out.write_bytes(page.encode("utf-8"))
     except OSError as err:
         stop(f"cannot write {out}: {err.strerror}")
     # Settings at the top are not prose, but a sentence can look like one: say what is not on the page.
     skipped = after_front_matter(source_lines(source))
-    print(f"wrote {out} ({len(page):,} bytes)" + (f"; left out lines 1-{skipped}, front matter" if skipped else ""))
+    print(f"wrote {out} ({written:,} bytes)" + (f"; left out lines 1-{skipped}, front matter" if skipped else ""))
 
 
 if __name__ == "__main__":
