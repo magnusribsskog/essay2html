@@ -782,16 +782,19 @@ def main():
         stop(f"{a.src} is not UTF-8 (byte {err.start}). Save it as UTF-8 first")
     page = build(source, a.src.name, eqs, footer, a.lang)
 
+    # Settings at the top are not prose, but a sentence can look like one: say what is not on the page.
+    skipped = after_front_matter(source_lines(source))
+    left_out = f"left out lines 1-{skipped}, front matter" if skipped else ""
     if to_stdout:
         sys.stdout.buffer.write(page.encode("utf-8"))
+        if left_out:
+            print(left_out, file=sys.stderr)
         return
     try:
         written = out.write_bytes(page.encode("utf-8"))
     except OSError as err:
         stop(f"cannot write {out}: {err.strerror}")
-    # Settings at the top are not prose, but a sentence can look like one: say what is not on the page.
-    skipped = after_front_matter(source_lines(source))
-    print(f"wrote {out} ({written:,} bytes)" + (f"; left out lines 1-{skipped}, front matter" if skipped else ""))
+    print(f"wrote {out} ({written:,} bytes)" + (f"; {left_out}" if left_out else ""))
 
 
 if __name__ == "__main__":

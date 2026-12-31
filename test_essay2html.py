@@ -1189,6 +1189,15 @@ class AStrangersFindings(unittest.TestCase):
             with self.subTest(prose=prose):
                 self.assertIn("Stop" if "Stop" in prose else "A long thing", build(f"---\n{prose}\n---\n\nText.\n"))
 
+    def test_what_was_left_out_is_told_beside_stdout_too(self):
+        source = '---\n"Stop": she whispered\n---\n\n# Båt\n'.encode()
+        d, r = self.run_cli("s.md", "-o", "-", files={"s.md": source})
+        self.assertEqual(r.stderr.decode().strip(), "left out lines 1-3, front matter")
+        self.assertTrue(r.stdout.startswith(b"<!DOCTYPE html>") or r.stdout.startswith(b"<!doctype html>"))
+        self.assertNotIn(b"left out", r.stdout)
+        d, r = self.run_cli("s.md", "-o", "-", files={"s.md": "# Båt\n".encode()})
+        self.assertEqual(r.stderr, b"")
+
     def test_the_closing_line_counts_bytes(self):
         d, r = self.run_cli("s.md", files={"s.md": "# Båt på blå sjø\n\nTekst med æøå.\n".encode()})
         said = int(re.search(r"\(([\d,]+) bytes\)", r.stdout.decode()).group(1).replace(",", ""))
