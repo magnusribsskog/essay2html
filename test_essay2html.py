@@ -1168,6 +1168,76 @@ class AStrangersFindings(unittest.TestCase):
         self.assertIn("and then rest.", out)
         self.assertIn("one", body("1. Never closed:\n   ```\n   one\n"))
 
+    def test_a_quoted_key_in_front_matter_is_not_a_sentence(self):
+        for key in ('"author"', "'author'"):
+            page = build(f"---\ntitle: X\n{key}: Ada\n---\n\nText.\n")
+            self.assertNotIn("Ada", page)
+            self.assertIn("<p>Text.</p>", page)
+
+    def test_a_quoted_key_may_come_first(self):
+        for key in ('"author": Ada', "'author': Ada", '"author":'):
+            for lines in ([key, "title: X"], ["title: X", key], [key]):
+                for start, end in (("", "\n"), ("\ufeff", "\r\n")):
+                    source = start + end.join(["---", *lines, "---", "*By Kari*", "", "Text.", ""])
+                    with self.subTest(source=source):
+                        page = build(source)
+                        self.assertNotIn("Ada", page)
+                        self.assertNotIn(html.escape(key, quote=False), page)
+                        d, r = self.run_cli("s.md", files={"s.md": source.encode()})
+                        self.assertIn(f"left out lines 1-{len(lines) + 2}, front matter", r.stdout.decode())
+        for prose in ('"Stop": she shouted!', '"Stop," she said.', '"A long thing": it was.'):
+            with self.subTest(prose=prose):
+                self.assertIn("Stop" if "Stop" in prose else "A long thing", build(f"---\n{prose}\n---\n\nText.\n"))
+
+    def test_what_was_left_out_is_told_beside_stdout_too(self):
+        source = '---\n"Stop": she whispered\n---\n\n# Båt\n'.encode()
+        d, r = self.run_cli("s.md", "-o", "-", files={"s.md": source})
+        self.assertEqual(r.stderr.decode().strip(), "left out lines 1-3, front matter")
+        self.assertTrue(r.stdout.startswith(b"<!DOCTYPE html>") or r.stdout.startswith(b"<!doctype html>"))
+        self.assertNotIn(b"left out", r.stdout)
+        d, r = self.run_cli("s.md", "-o", "-", files={"s.md": "# Båt\n".encode()})
+        self.assertEqual(r.stderr, b"")
+
+    def test_the_closing_line_counts_bytes(self):
+        d, r = self.run_cli("s.md", files={"s.md": "# Båt på blå sjø\n\nTekst med æøå.\n".encode()})
+        said = int(re.search(r"\(([\d,]+) bytes\)", r.stdout.decode()).group(1).replace(",", ""))
+        self.assertEqual(said, (d / "s.html").stat().st_size)
+
+    def test_a_quoted_sentence_between_two_rules_stays(self):
+        for line in ('"Stop": she shouted.', "'No': was it so?", '"Go home, all of you": he said'):
+            with self.subTest(line):
+                self.assertIn(html.escape(line, quote=False), build(f"---\nnote: this\n{line}\n---\n\nText.\n"))
+        self.assertIn("Go home", build('---\nnote: this\n"Go home," she said: now.\n---\n\nText.\n'))
+
+    def test_the_closing_line_says_what_was_left_out(self):
+        # Valid settings and a quoted sentence can be the same text. Nobody can tell which it is, so it is told.
+        cases = (('---\nnote: this\n"Stop": she shouted\n---\n\nText.\n', "left out lines 1-4, front matter"),
+                 ("\ufeff---\r\ntitle: X\r\n---\r\n\r\nText.\r\n", "left out lines 1-3, front matter"),
+                 ("---\x00\ntitle: X\n---\nText.\n", "left out lines 1-3, front matter"),
+                 ("---\n\nText.\n", None), ("Text.\n", None))
+        for source, told in cases:
+            with self.subTest(source):
+                d, r = self.run_cli("s.md", files={"s.md": source.encode("utf-8")})
+                self.assertEqual(r.returncode, 0)
+                self.assertIn("<p>Text.</p>", (d / "s.html").read_text(encoding="utf-8"))
+                (self.assertIn if told else self.assertNotIn)(told or "left out", r.stdout.decode("utf-8"))
+
+    def test_a_spaced_equation_in_a_line_is_told_too(self):
+        told = io.StringIO()
+        with redirect_stderr(told):
+            page = build("So $$ a+b $$ it is.\n")
+        self.assertIn("a+b (display maths needs a line of its own)", told.getvalue())
+        self.assertIn("$$ a+b $$", page)
+
+    def test_the_language_cannot_leave_its_attribute(self):
+        self.assertNotIn('onload="', build("Text.\n", lang='en" onload="alert(1)'))
+        self.assertIn('<html lang="nb">', build("Text.\n", lang="nb"))
+
+    def test_a_null_character_in_the_source_is_dropped(self):
+        for source in ("- \x00b0\x00\n", "- \x000\x00\n", "a \x000\x00 b\n", "- item\n\n  ```\n  \x000\x00\n  ```\n"):
+            with self.subTest(source=source):
+                self.assertNotIn("\x00", build(source))
+
     def test_an_equation_in_the_middle_of_a_line_is_told(self):
         for src in ("So $$a+b$$ it is.\n", "- so $$a+b$$ it is\n", "> so $$a+b$$ it is\n"):
             with self.subTest(src):

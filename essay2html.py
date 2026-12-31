@@ -360,17 +360,27 @@ STARTS_BLOCK = re.compile(r"#{1,4}\s|(?:-{3,}|\*{3,}|_{3,})$|>|\||`{3,}[^`]*$|~{
 FENCE = re.compile(r"^(`{3,}(?=[^`]*$)|~{3,})\s*([\w+.\-]*)")   # ```code``` in a sentence opens nothing
 
 
+def source_lines(md: str) -> list[str]:
+    """The source as every step reads it. A null character goes: the placeholders for code are written with it."""
+    return md.replace("\x00", "").removeprefix("\ufeff").replace("\r\n", "\n").split("\n")
+
+
+# A quoted key counts as one, unless the line ends like a sentence: "Stop": she shouted!
+QUOTED_KEY = r"""(["'])[A-Za-z0-9_.-]+\1\s*:(?:\s.*)?(?<![.!?])$"""
+
+
 def after_front_matter(lines: list[str]) -> int:
     if len(lines) >= 2 and lines[0].strip() == "---":
         first = lines[1].strip()
-        if first in ("---", "...") or re.match(r"^[A-Za-z0-9_.-]+\s*:", first):
+        if first in ("---", "...") or re.match(r"[A-Za-z0-9_.-]+\s*:|" + QUOTED_KEY, first):
             sentence = False
             for i in range(1, len(lines)):
                 if lines[i].strip() in ("---", "..."):
                     # Between two --- there may stand keys, lists, comments and what is indented
                     # below them. A sentence there means that both were rules, and nothing may vanish.
                     return 0 if sentence and lines[i].strip() == "---" else i + 1
-                if lines[i].strip() and not re.match(r"[A-Za-z0-9_.-]+\s*:(\s|$)|-\s|#|\s", lines[i]):
+                if lines[i].strip() and not re.match(
+                        QUOTED_KEY + r"|[A-Za-z0-9_.-]+\s*:(\s|$)|-\s|#|\s", lines[i].rstrip()):
                     sentence = True
     return 0
 
@@ -397,7 +407,7 @@ def render(md: str, equations: dict | None = None) -> tuple[str, str, str]:
 
 def _render(md: str, equations: dict | None) -> tuple[str, str, str, str]:
     eqs = EQUATIONS if equations is None else {re.sub(r"\s+", " ", k).strip(): v for k, v in equations.items()}
-    lines = md.split("\n")
+    lines = source_lines(md)
     out: list[str] = []
     title = deck = title_id = ""
     used_ids: dict[str, int] = {}
@@ -406,7 +416,7 @@ def _render(md: str, equations: dict | None) -> tuple[str, str, str, str]:
 
     def prose(text):
         """Inline Markdown. An equation in the middle of a line stays as it is written, and that is told."""
-        for m in re.finditer(r"\$\$(?=\S)((?:\\.|[^\\$])+?)\$\$", re.sub(r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)", "", text)):
+        for m in re.finditer(r"\$\$(?=\s*[^\s$])((?:\\.|[^\\$])+?)\$\$", re.sub(r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)", "", text)):
             unknown_eq.append(f"{m.group(1).strip()[:60]} (display maths needs a line of its own)")
         return inline(esc(text))
 
@@ -687,8 +697,7 @@ def build(md: str, src_name: str = "input.md", equations: dict | None = None,
     """Markdown → a complete, standalone HTML document."""
     # A byline can open the essay or follow its title and optional subtitle.
     byline_html = ""
-    md = md.removeprefix("\ufeff").replace("\r\n", "\n")
-    lines = md.split("\n")
+    lines = source_lines(md)
     i = after_front_matter(lines)
     for heading in ("#", "###"):
         while i < len(lines) and not lines[i].strip():
@@ -710,7 +719,7 @@ def build(md: str, src_name: str = "input.md", equations: dict | None = None,
     foot = DEFAULT_FOOTER if footer is None else footer
 
     return f"""<!doctype html>
-<html lang="{esc(lang)}"><head>
+<html lang="{html.escape(lang, quote=True)}"><head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light dark">
@@ -773,14 +782,19 @@ def main():
         stop(f"{a.src} is not UTF-8 (byte {err.start}). Save it as UTF-8 first")
     page = build(source, a.src.name, eqs, footer, a.lang)
 
+    # Settings at the top are not prose, but a sentence can look like one: say what is not on the page.
+    skipped = after_front_matter(source_lines(source))
+    left_out = f"left out lines 1-{skipped}, front matter" if skipped else ""
     if to_stdout:
         sys.stdout.buffer.write(page.encode("utf-8"))
+        if left_out:
+            print(left_out, file=sys.stderr)
         return
     try:
-        out.write_text(page, encoding="utf-8")
+        written = out.write_bytes(page.encode("utf-8"))
     except OSError as err:
         stop(f"cannot write {out}: {err.strerror}")
-    print(f"wrote {out} ({len(page):,} bytes)")
+    print(f"wrote {out} ({written:,} bytes)" + (f"; {left_out}" if left_out else ""))
 
 
 if __name__ == "__main__":
