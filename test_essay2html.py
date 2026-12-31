@@ -1184,11 +1184,13 @@ class AStrangersFindings(unittest.TestCase):
         # Valid settings and a quoted sentence can be the same text. Nobody can tell which it is, so it is told.
         cases = (('---\nnote: this\n"Stop": she shouted\n---\n\nText.\n', "left out lines 1-4, front matter"),
                  ("\ufeff---\r\ntitle: X\r\n---\r\n\r\nText.\r\n", "left out lines 1-3, front matter"),
+                 ("---\x00\ntitle: X\n---\nText.\n", "left out lines 1-3, front matter"),
                  ("---\n\nText.\n", None), ("Text.\n", None))
         for source, told in cases:
             with self.subTest(source):
-                _, r = self.run_cli("s.md", files={"s.md": source.encode("utf-8")})
+                d, r = self.run_cli("s.md", files={"s.md": source.encode("utf-8")})
                 self.assertEqual(r.returncode, 0)
+                self.assertIn("<p>Text.</p>", (d / "s.html").read_text(encoding="utf-8"))
                 (self.assertIn if told else self.assertNotIn)(told or "left out", r.stdout.decode("utf-8"))
 
     def test_a_spaced_equation_in_a_line_is_told_too(self):

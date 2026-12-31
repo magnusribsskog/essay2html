@@ -360,6 +360,11 @@ STARTS_BLOCK = re.compile(r"#{1,4}\s|(?:-{3,}|\*{3,}|_{3,})$|>|\||`{3,}[^`]*$|~{
 FENCE = re.compile(r"^(`{3,}(?=[^`]*$)|~{3,})\s*([\w+.\-]*)")   # ```code``` in a sentence opens nothing
 
 
+def source_lines(md: str) -> list[str]:
+    """The source as every step reads it. A null character goes: the placeholders for code are written with it."""
+    return md.replace("\x00", "").removeprefix("\ufeff").replace("\r\n", "\n").split("\n")
+
+
 def after_front_matter(lines: list[str]) -> int:
     if len(lines) >= 2 and lines[0].strip() == "---":
         first = lines[1].strip()
@@ -398,7 +403,7 @@ def render(md: str, equations: dict | None = None) -> tuple[str, str, str]:
 
 def _render(md: str, equations: dict | None) -> tuple[str, str, str, str]:
     eqs = EQUATIONS if equations is None else {re.sub(r"\s+", " ", k).strip(): v for k, v in equations.items()}
-    lines = md.replace("\x00", "").split("\n")      # the placeholders for code are written with it
+    lines = source_lines(md)
     out: list[str] = []
     title = deck = title_id = ""
     used_ids: dict[str, int] = {}
@@ -688,8 +693,7 @@ def build(md: str, src_name: str = "input.md", equations: dict | None = None,
     """Markdown → a complete, standalone HTML document."""
     # A byline can open the essay or follow its title and optional subtitle.
     byline_html = ""
-    md = md.removeprefix("\ufeff").replace("\r\n", "\n")
-    lines = md.split("\n")
+    lines = source_lines(md)
     i = after_front_matter(lines)
     for heading in ("#", "###"):
         while i < len(lines) and not lines[i].strip():
@@ -782,7 +786,7 @@ def main():
     except OSError as err:
         stop(f"cannot write {out}: {err.strerror}")
     # Settings at the top are not prose, but a sentence can look like one: say what is not on the page.
-    skipped = after_front_matter(source.removeprefix("\ufeff").replace("\r\n", "\n").split("\n"))
+    skipped = after_front_matter(source_lines(source))
     print(f"wrote {out} ({len(page):,} bytes)" + (f"; left out lines 1-{skipped}, front matter" if skipped else ""))
 
 
